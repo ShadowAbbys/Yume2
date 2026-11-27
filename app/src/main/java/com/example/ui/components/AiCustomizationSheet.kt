@@ -1,0 +1,1316 @@
+package com.example.ui.components
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.data.local.AiMacroEntity
+import com.example.data.local.AiProfileEntity
+import com.example.data.local.AvatarPreset
+import com.example.data.local.ResponseStyle
+import com.example.data.local.VoiceConfigMode
+import com.example.macro.MacroPermissionHelper
+import com.example.ui.theme.NexoThemeTokens
+import com.example.ui.viewmodel.ChatViewModel
+import com.example.voice.VoiceBank
+import com.example.voice.VoiceCallEngine
+import kotlinx.coroutines.launch
+
+private val PersonalityPresets = listOf(
+    "Cercana y cálida",
+    "Profesional y directa",
+    "Creativa e ingeniosa",
+    "Analítica y técnica",
+    "Sarcástica con tacto"
+)
+
+private val AppearancePresets = listOf(
+    "Cabello oscuro y ojos expresivos",
+    "Cabello claro / plateado",
+    "Estilo casual moderno",
+    "Uniforme elegante o escolar",
+    "Estética futurista / cyberpunk",
+    "Atuendo de fantasía"
+)
+
+private val BehaviorPresets = listOf(
+    "Respuestas directas sin rodeos",
+    "Explica paso a paso",
+    "Incluye ejemplos prácticos",
+    "Usa listas y viñetas claras",
+    "Háblame de tú"
+)
+
+private val AvatarPresetsList = listOf(
+    AvatarPreset.ORB,
+    AvatarPreset.PLUMA,
+    AvatarPreset.DEV,
+    AvatarPreset.MENTORA,
+    AvatarPreset.AURORA,
+    AvatarPreset.CORAL,
+    AvatarPreset.EMERALD
+)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AiCustomizationSheet(
+    initialProfile: AiProfileEntity?,
+    macrosForProfile: List<AiMacroEntity>,
+    onDismiss: () -> Unit,
+    onPickPhoto: suspend (Uri) -> String?,
+    onSophisticateOpening: suspend (
+        name: String,
+        personality: String,
+        behaviors: String,
+        draftIntro: String
+    ) -> Result<String>,
+    onSaveMacro: (
+        existingId: Long?,
+        personaId: String,
+        title: String,
+        targetPackage: String,
+        targetAppName: String,
+        triggerContext: String,
+        cooldownMinutes: Int,
+        isEnabled: Boolean
+    ) -> Unit,
+    onToggleMacro: (Long, Boolean) -> Unit,
+    onDeleteMacro: (Long) -> Unit,
+    onTestMacro: suspend (AiMacroEntity) -> Result<String>,
+    onRequestMacroPermissions: () -> Unit,
+    onSave: (
+        existingId: String?,
+        name: String,
+        tagline: String,
+        appearance: String,
+        personality: String,
+        behaviorInstructions: String,
+        responseStyle: String,
+        avatarType: String,
+        avatarPath: String?,
+        openingPrompt: String,
+        voiceMode: String,
+        voicePresetId: String,
+        voicePrompt: String,
+        pendingMacros: List<ChatViewModel.PendingMacroDraft>
+    ) -> Unit,
+    onDeleteProfile: (String) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val extended = NexoThemeTokens.colors
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var name by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.name ?: "")
+    }
+    var tagline by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.tagline ?: "")
+    }
+    var appearance by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.appearance ?: "")
+    }
+    var personality by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.personality ?: "Cercana, clara y amable.")
+    }
+    var behaviorInstructions by remember(initialProfile?.id) {
+        mutableStateOf(
+            initialProfile?.behaviorInstructions
+                ?: "Responde de forma natural y bien estructurada."
+        )
+    }
+    var responseStyle by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.responseStyle ?: ResponseStyle.BALANCED)
+    }
+    var openingPrompt by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.openingPrompt ?: "")
+    }
+    var voiceMode by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.voiceMode ?: VoiceConfigMode.BANK)
+    }
+    var voicePresetId by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.voicePresetId ?: "sweet_soft")
+    }
+    var voicePrompt by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.voicePrompt ?: "")
+    }
+    val previewVoiceEngine = remember { VoiceCallEngine(context) }
+    DisposableEffect(Unit) {
+        onDispose { previewVoiceEngine.release() }
+    }
+    val isPreviewSpeaking by previewVoiceEngine.isSpeaking.collectAsStateWithLifecycle()
+    val isTtsReady by previewVoiceEngine.isTtsReady.collectAsStateWithLifecycle()
+    val availableDeviceVoices by previewVoiceEngine.availableVoices.collectAsStateWithLifecycle()
+
+    var isSophisticating by remember { mutableStateOf(false) }
+    var sophisticateError by remember { mutableStateOf<String?>(null) }
+    var avatarType by remember(initialProfile?.id) {
+        mutableStateOf(
+            initialProfile?.avatarType?.takeIf { it != AvatarPreset.PHOTO } ?: AvatarPreset.ORB
+        )
+    }
+    var avatarPath by remember(initialProfile?.id) {
+        mutableStateOf(initialProfile?.avatarPath)
+    }
+
+    val pendingDraftMacros = remember(initialProfile?.id) {
+        mutableStateListOf<ChatViewModel.PendingMacroDraft>()
+    }
+    var showMacroEditor by remember { mutableStateOf(false) }
+    var editingPersistedMacro by remember { mutableStateOf<AiMacroEntity?>(null) }
+    var editingDraftIndex by remember { mutableStateOf<Int?>(null) }
+    var testingMacroId by remember { mutableStateOf<Long?>(null) }
+    var macroTestFeedback by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var hasAllMacroPerms by remember {
+        mutableStateOf(MacroPermissionHelper.hasAllMacroPermissions(context))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAllMacroPerms = MacroPermissionHelper.hasAllMacroPermissions(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val savedPath = onPickPhoto(uri)
+                if (savedPath != null) {
+                    avatarPath = savedPath
+                }
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp)
+        ) {
+            Text(
+                text = if (initialProfile == null) {
+                    stringResource(R.string.create_ai)
+                } else {
+                    stringResource(R.string.customize_ai)
+                },
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            // Avatar Preview + Zero-Permission Photo Picker + Presets
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                PersonaAvatar(
+                    avatarType = avatarType,
+                    avatarPath = avatarPath,
+                    size = 72.dp,
+                    showOnlineDot = false
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
+                                )
+                            },
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .height(40.dp)
+                                .testTag("pick_ai_photo_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.ai_photo_choose),
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+
+                        if (!avatarPath.isNullOrBlank()) {
+                            TextButton(
+                                onClick = { avatarPath = null },
+                                modifier = Modifier
+                                    .height(40.dp)
+                                    .testTag("remove_ai_photo_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.ai_photo_remove))
+                            }
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.horizontalScroll(rememberScrollState())
+                    ) {
+                        AvatarPresetsList.forEach { preset ->
+                            val isSelected = avatarPath == null && avatarType == preset
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .then(
+                                        if (isSelected) {
+                                            Modifier.border(
+                                                width = 2.5.dp,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                shape = CircleShape
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .clickable {
+                                        avatarPath = null
+                                        avatarType = preset
+                                    }
+                                    .padding(3.dp)
+                                    .testTag("avatar_preset_$preset")
+                            ) {
+                                PersonaAvatar(
+                                    avatarType = preset,
+                                    avatarPath = null,
+                                    size = 32.dp,
+                                    showOnlineDot = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Name & Short Tagline
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(stringResource(R.string.ai_name_label)) },
+                    placeholder = { Text(stringResource(R.string.ai_name_hint)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = extended.subtleBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_name_input")
+                )
+
+                OutlinedTextField(
+                    value = tagline,
+                    onValueChange = { tagline = it },
+                    label = { Text(stringResource(R.string.ai_tagline_label)) },
+                    placeholder = { Text(stringResource(R.string.ai_tagline_hint)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = extended.subtleBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_tagline_input")
+                )
+            }
+
+            // Appearance
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.ai_appearance_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppearancePresets.forEach { preset ->
+                        val included = appearance.contains(preset, ignoreCase = true)
+                        FilterChip(
+                            selected = included,
+                            onClick = {
+                                appearance = if (included) {
+                                    appearance
+                                        .replace(preset, "")
+                                        .replace(Regex("[.\\s]{2,}"), ". ")
+                                        .trim(' ', '.', ',')
+                                } else {
+                                    if (appearance.isBlank()) {
+                                        preset
+                                    } else {
+                                        "${appearance.trimEnd('.', ' ')}. $preset"
+                                    }
+                                }
+                            },
+                            label = { Text(preset) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = appearance,
+                    onValueChange = { appearance = it },
+                    placeholder = { Text(stringResource(R.string.ai_appearance_hint)) },
+                    minLines = 2,
+                    maxLines = 4,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = extended.subtleBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_appearance_input")
+                )
+            }
+
+            // Personality
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.ai_personality_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PersonalityPresets.forEach { preset ->
+                        val active = personality.equals(preset, ignoreCase = true)
+                        FilterChip(
+                            selected = active,
+                            onClick = { personality = preset },
+                            label = { Text(preset) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = personality,
+                    onValueChange = { personality = it },
+                    placeholder = { Text(stringResource(R.string.ai_personality_hint)) },
+                    minLines = 2,
+                    maxLines = 3,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = extended.subtleBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_personality_input")
+                )
+            }
+
+            // Behaviors & Instructions
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.ai_behaviors_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    BehaviorPresets.forEach { rule ->
+                        val included = behaviorInstructions.contains(rule, ignoreCase = true)
+                        FilterChip(
+                            selected = included,
+                            onClick = {
+                                behaviorInstructions = if (included) {
+                                    behaviorInstructions
+                                        .replace(rule, "")
+                                        .replace(Regex("[.\\s]{2,}"), ". ")
+                                        .trim(' ', '.', ',')
+                                } else {
+                                    if (behaviorInstructions.isBlank()) {
+                                        rule
+                                    } else {
+                                        "${behaviorInstructions.trimEnd('.', ' ')}. $rule"
+                                    }
+                                }
+                            },
+                            leadingIcon = if (included) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            label = { Text(rule) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = behaviorInstructions,
+                    onValueChange = { behaviorInstructions = it },
+                    placeholder = { Text(stringResource(R.string.ai_behaviors_hint)) },
+                    minLines = 3,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = extended.subtleBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_behaviors_input")
+                )
+            }
+
+            // Response Style
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.ai_response_style_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        ResponseStyle.CONCISE,
+                        ResponseStyle.BALANCED,
+                        ResponseStyle.DETAILED
+                    ).forEach { styleOption ->
+                        FilterChip(
+                            selected = responseStyle == styleOption,
+                            onClick = { responseStyle = styleOption },
+                            label = { Text(styleOption) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Opening Intro ("¿Cómo quieres empezar el chat?") + Sophisticate with AI
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = stringResource(R.string.ai_opening_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            if (!isSophisticating && openingPrompt.isNotBlank()) {
+                                isSophisticating = true
+                                sophisticateError = null
+                                scope.launch {
+                                    val result = onSophisticateOpening(
+                                        name,
+                                        personality,
+                                        behaviorInstructions,
+                                        openingPrompt
+                                    )
+                                    isSophisticating = false
+                                    result.fold(
+                                        onSuccess = { improved -> openingPrompt = improved },
+                                        onFailure = { err ->
+                                            sophisticateError = err.message
+                                                ?: "No se pudo mejorar la introducción."
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        enabled = openingPrompt.isNotBlank() && !isSophisticating,
+                        modifier = Modifier.testTag("sophisticate_opening_button")
+                    ) {
+                        if (isSophisticating) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.sophisticating))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoFixHigh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.sophisticate_with_ai))
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = openingPrompt,
+                    onValueChange = {
+                        openingPrompt = it
+                        sophisticateError = null
+                    },
+                    placeholder = { Text(stringResource(R.string.ai_opening_hint)) },
+                    minLines = 2,
+                    maxLines = 5,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = extended.subtleBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_opening_input")
+                )
+
+                sophisticateError?.let { errText ->
+                    Text(
+                        text = errText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+
+            // Call Voice Customization (Voice Bank vs Voice Prompt)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RecordVoiceOver,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.voice_settings_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            if (isPreviewSpeaking) {
+                                previewVoiceEngine.stopSpeaking()
+                            } else {
+                                val displayAiName = name.trim().ifBlank { "tu personaje" }
+                                previewVoiceEngine.speak(
+                                    text = "Hola, soy $displayAiName. Así sonará mi voz cuando hablemos por llamada.",
+                                    voiceMode = voiceMode,
+                                    voicePresetId = voicePresetId,
+                                    voicePrompt = voicePrompt,
+                                    muted = false
+                                )
+                            }
+                        },
+                        enabled = isTtsReady,
+                        modifier = Modifier.testTag("test_ai_voice_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isPreviewSpeaking) Icons.Rounded.Stop else Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isPreviewSpeaking) {
+                                stringResource(R.string.call_mic_stop)
+                            } else {
+                                stringResource(R.string.voice_test_button)
+                            }
+                        )
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = voiceMode == VoiceConfigMode.BANK,
+                        onClick = { voiceMode = VoiceConfigMode.BANK },
+                        label = { Text(stringResource(R.string.voice_mode_bank)) },
+                        leadingIcon = if (voiceMode == VoiceConfigMode.BANK) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        modifier = Modifier.testTag("voice_mode_bank_chip")
+                    )
+                    FilterChip(
+                        selected = voiceMode == VoiceConfigMode.PROMPT,
+                        onClick = { voiceMode = VoiceConfigMode.PROMPT },
+                        label = { Text(stringResource(R.string.voice_mode_prompt)) },
+                        leadingIcon = if (voiceMode == VoiceConfigMode.PROMPT) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        } else null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        modifier = Modifier.testTag("voice_mode_prompt_chip")
+                    )
+                }
+
+                if (voiceMode == VoiceConfigMode.BANK) {
+                    Text(
+                        text = stringResource(R.string.voice_bank_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        VoiceBank.presets.forEach { preset ->
+                            val selected = voicePresetId == preset.id
+                            FilterChip(
+                                selected = selected,
+                                onClick = { voicePresetId = preset.id },
+                                label = { Text(preset.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.testTag("voice_preset_${preset.id}")
+                            )
+                        }
+                    }
+
+                    VoiceBank.presets.firstOrNull { it.id == voicePresetId }?.let { activePreset ->
+                        Text(
+                            text = "${activePreset.label}: ${activePreset.subtitle}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (availableDeviceVoices.isNotEmpty()) {
+                        Text(
+                            text = stringResource(R.string.voice_device_voices_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            availableDeviceVoices.forEach { deviceVoice ->
+                                val key = "${VoiceBank.DEVICE_VOICE_PREFIX}${deviceVoice.voiceName}"
+                                val selected = voicePresetId == key
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { voicePresetId = key },
+                                    label = { Text(deviceVoice.displayLabel) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = stringResource(R.string.voice_prompt_label),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "Voz dulce, tierna y pausada",
+                            "Voz masculina grave y misteriosa",
+                            "Voz juvenil, alegre y enérgica",
+                            "Voz cálida, suave y susurrada"
+                        ).forEach { suggestion ->
+                            FilterChip(
+                                selected = voicePrompt.equals(suggestion, ignoreCase = true),
+                                onClick = { voicePrompt = suggestion },
+                                label = { Text(suggestion) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = voicePrompt,
+                        onValueChange = { voicePrompt = it },
+                        placeholder = { Text(stringResource(R.string.voice_prompt_hint)) },
+                        minLines = 2,
+                        maxLines = 4,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = extended.subtleBorder
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_prompt_input")
+                    )
+                }
+            }
+
+            // AI Notification Macros Section
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.macro_section_title),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            editingPersistedMacro = null
+                            editingDraftIndex = null
+                            showMacroEditor = true
+                        },
+                        modifier = Modifier.testTag("add_ai_macro_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(stringResource(R.string.macro_add_button))
+                    }
+                }
+
+                Text(
+                    text = stringResource(R.string.macro_section_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (!hasAllMacroPerms) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = extended.warningAccent.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = 1.dp,
+                                color = extended.warningAccent.copy(alpha = 0.35f),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = extended.warningAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.macro_permissions_missing_banner),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onRequestMacroPermissions,
+                                modifier = Modifier.testTag("configure_macro_perms_from_ai")
+                            ) {
+                                Text(stringResource(R.string.macro_permissions_configure))
+                            }
+                        }
+                    }
+                }
+
+                if (initialProfile != null) {
+                    if (macrosForProfile.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.macro_empty_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            macrosForProfile.forEach { macro ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(
+                                            width = 1.dp,
+                                            color = extended.subtleBorder.copy(alpha = 0.7f),
+                                            shape = RoundedCornerShape(16.dp)
+                                        )
+                                        .testTag("macro_card_${macro.id}")
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = macro.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${macro.targetAppName} • cada ${macro.cooldownMinutes} min",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            Switch(
+                                                checked = macro.isEnabled,
+                                                onCheckedChange = { enabled ->
+                                                    onToggleMacro(macro.id, enabled)
+                                                },
+                                                modifier = Modifier.testTag("macro_switch_${macro.id}")
+                                            )
+                                        }
+
+                                        Text(
+                                            text = macro.triggerContext,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+
+                                        Row(
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            TextButton(
+                                                onClick = {
+                                                    if (testingMacroId == null) {
+                                                        testingMacroId = macro.id
+                                                        macroTestFeedback = null
+                                                        scope.launch {
+                                                            val res = onTestMacro(macro)
+                                                            testingMacroId = null
+                                                            macroTestFeedback = res.fold(
+                                                                onSuccess = { macro.id to "Enviado: $it" },
+                                                                onFailure = { macro.id to (it.message ?: "Error al probar") }
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                enabled = testingMacroId != macro.id,
+                                                modifier = Modifier.testTag("test_macro_${macro.id}")
+                                            ) {
+                                                if (testingMacroId == macro.id) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(14.dp),
+                                                        strokeWidth = 2.dp
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(stringResource(R.string.macro_testing))
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(stringResource(R.string.macro_test_button))
+                                                }
+                                            }
+
+                                            Row {
+                                                IconButton(
+                                                    onClick = {
+                                                        editingPersistedMacro = macro
+                                                        editingDraftIndex = null
+                                                        showMacroEditor = true
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Edit,
+                                                        contentDescription = stringResource(R.string.edit),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { onDeleteMacro(macro.id) }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = stringResource(R.string.delete),
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (macroTestFeedback?.first == macro.id) {
+                                            Text(
+                                                text = macroTestFeedback?.second.orEmpty(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    if (pendingDraftMacros.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = stringResource(R.string.macro_empty_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pendingDraftMacros.forEachIndexed { index, draft ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(12.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = draft.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "${draft.targetAppName} • ${draft.triggerContext}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                editingPersistedMacro = null
+                                                editingDraftIndex = index
+                                                showMacroEditor = true
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = stringResource(R.string.edit),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { pendingDraftMacros.removeAt(index) }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = stringResource(R.string.delete),
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Save & Optional Delete
+            Button(
+                onClick = {
+                    previewVoiceEngine.stopSpeaking()
+                    onSave(
+                        initialProfile?.id,
+                        name,
+                        tagline,
+                        appearance,
+                        personality,
+                        behaviorInstructions,
+                        responseStyle,
+                        avatarType,
+                        avatarPath,
+                        openingPrompt,
+                        voiceMode,
+                        voicePresetId,
+                        voicePrompt,
+                        pendingDraftMacros.toList()
+                    )
+                },
+                enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .testTag("save_ai_profile_button")
+            ) {
+                Text(stringResource(R.string.save))
+            }
+
+            if (initialProfile != null && !initialProfile.isBuiltIn) {
+                TextButton(
+                    onClick = { onDeleteProfile(initialProfile.id) },
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .testTag("delete_ai_profile_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.ai_delete_profile),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+
+    if (showMacroEditor) {
+        val draftToEdit = editingDraftIndex?.let { idx -> pendingDraftMacros.getOrNull(idx) }
+        val persistedToEdit = editingPersistedMacro
+        MacroRuleEditorDialog(
+            initialTitle = persistedToEdit?.title ?: draftToEdit?.title ?: "",
+            initialPackage = persistedToEdit?.targetPackage
+                ?: draftToEdit?.targetPackage
+                ?: "com.discord",
+            initialAppName = persistedToEdit?.targetAppName
+                ?: draftToEdit?.targetAppName
+                ?: "Discord",
+            initialContext = persistedToEdit?.triggerContext
+                ?: draftToEdit?.triggerContext
+                ?: "Comenta en personaje qué está haciendo en esta app con humor o curiosidad.",
+            initialCooldownMinutes = persistedToEdit?.cooldownMinutes
+                ?: draftToEdit?.cooldownMinutes
+                ?: 5,
+            isEditing = persistedToEdit != null || draftToEdit != null,
+            onDismiss = {
+                showMacroEditor = false
+                editingPersistedMacro = null
+                editingDraftIndex = null
+            },
+            onConfirm = { macroTitle, pkg, appName, triggerCtx, cooldown ->
+                if (initialProfile != null) {
+                    onSaveMacro(
+                        persistedToEdit?.id,
+                        initialProfile.id,
+                        macroTitle,
+                        pkg,
+                        appName,
+                        triggerCtx,
+                        cooldown,
+                        persistedToEdit?.isEnabled ?: true
+                    )
+                } else {
+                    val draft = ChatViewModel.PendingMacroDraft(
+                        title = macroTitle,
+                        targetPackage = pkg,
+                        targetAppName = appName,
+                        triggerContext = triggerCtx,
+                        cooldownMinutes = cooldown,
+                        isEnabled = true
+                    )
+                    val idx = editingDraftIndex
+                    if (idx != null && idx in pendingDraftMacros.indices) {
+                        pendingDraftMacros[idx] = draft
+                    } else {
+                        pendingDraftMacros.add(draft)
+                    }
+                }
+                showMacroEditor = false
+                editingPersistedMacro = null
+                editingDraftIndex = null
+            }
+        )
+    }
+}

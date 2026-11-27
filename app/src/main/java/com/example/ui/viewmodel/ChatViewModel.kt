@@ -1,0 +1,2375 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AiDiaryPageEntity
+import com.example.data.local.AiMacroEntity
+import com.example.data.local.AiProfileEntity
+import com.example.data.local.AvatarStorage
+import com.example.data.local.CalendarEventAuthor
+import com.example.data.local.CalendarEventEntity
+import com.example.data.local.ConversationEntity
+import com.example.data.local.HistoryMessageItem
+import com.example.data.local.MessageEntity
+import com.example.data.local.MessageRole
+import com.example.data.local.NexoDatabase
+import com.example.data.local.UserNotebookPageEntity
+import com.example.data.local.VirtualHomeCompanionEntity
+import com.example.data.local.VirtualSpriteStyle
+import com.example.data.local.VoiceConfigMode
+import com.example.data.preferences.AiProvider
+import com.example.data.preferences.ApiConfig
+import com.example.data.preferences.ApiConfigStore
+import com.example.data.preferences.AppLanguage
+import com.example.data.preferences.AppThemePalette
+import com.example.data.preferences.BubbleShapeStyle
+import com.example.data.preferences.ChatBackgroundStyle
+import com.example.data.preferences.OfflineChatStorageMode
+import com.example.data.preferences.ThemeMode
+import com.example.data.remote.AiChatService
+import com.example.data.remote.LocalNanoAiService
+import com.example.data.remote.NanoSupportState
+import com.example.data.remote.NetworkStatusHelper
+import com.example.BuildConfig
+import com.example.data.repository.ChatRepository
+import com.example.data.repository.DefaultAiProfiles
+import com.example.macro.MacroMonitorService
+import com.example.notifications.ChatReminderManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+sealed interface ConnectionTestState {
+    data object Idle : ConnectionTestState
+    data object Testing : ConnectionTestState
+    data class Success(val message: String) : ConnectionTestState
+    data class Error(val message: String) : ConnectionTestState
+}
+
+enum class CallIntegrationMode {
+    INDEPENDENT,
+    INTEGRATED
+}
+
+data class PendingCallTarget(
+    val profile: AiProfileEntity,
+    val conversationId: Long? = null
+)
+
+data class CallTranscriptEntry(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class ActiveCallState(
+    val profile: AiProfileEntity,
+    val mode: CallIntegrationMode,
+    val conversationId: Long? = null,
+    val isConnecting: Boolean = true,
+    val isThinking: Boolean = false,
+    val transcript: List<CallTranscriptEntry> = emptyList(),
+    val independentHistory: List<MessageEntity> = emptyList(),
+    val latestAiSpeechText: String? = null,
+    val latestAiSpeechId: Long = 0L,
+    val errorMessage: String? = null,
+    val startedAtMillis: Long = System.currentTimeMillis()
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val database = NexoDatabase.getInstance(application)
+    private val configStore = ApiConfigStore(application)
+    private val localNanoAiService = LocalNanoAiService()
+    private val aiChatService = AiChatService(localNanoAiService)
+    private val repository = ChatRepository(
+        chatDao = database.chatDao(),
+        configStore = configStore,
+        aiChatService = aiChatService
+    )
+
+    val allMacros: StateFlow<List<AiMacroEntity>> = repository.allMacrosFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    private val _appUpdatedNoticeVersion = MutableStateFlow<String?>(null)
+    val appUpdatedNoticeVersion: StateFlow<String?> = _appUpdatedNoticeVersion.asStateFlow()
+
+    val isOffline: StateFlow<Boolean> = NetworkStatusHelper.observeIsOffline(application)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = NetworkStatusHelper.isOffline(application)
+        )
+
+    private val _nanoSupportState = MutableStateFlow<NanoSupportState>(NanoSupportState.Checking)
+    val nanoSupportState: StateFlow<NanoSupportState> = _nanoSupportState.asStateFlow()
+
+    private val _showOfflineCompatibilityDialog = MutableStateFlow(false)
+    val showOfflineCompatibilityDialog: StateFlow<Boolean> = _showOfflineCompatibilityDialog.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.ensureDefaultProfiles()
+            repository.ensureDefaultNotebookPage()
+            val upgradedVersion = repository.checkAndRecordAppUpdate(
+                versionCode = BuildConfig.VERSION_CODE,
+                versionName = BuildConfig.VERSION_NAME
+            )
+            if (!upgradedVersion.isNullOrBlank()) {
+                _appUpdatedNoticeVersion.value = upgradedVersion
+            }
+            onUserSessionActive()
+        }
+        viewModelScope.launch {
+            val startedOffline = NetworkStatusHelper.isOffline(getApplication())
+            val support = localNanoAiService.checkAvailability()
+            _nanoSupportState.value = support
+            if (startedOffline) {
+                _showOfflineCompatibilityDialog.value = true
+            }
+        }
+        viewModelScope.launch {
+            repository.allMacrosFlow.collect { macros ->
+                val enabledCount = macros.count { it.isEnabled }
+                MacroMonitorService.syncMonitorState(getApplication(), enabledCount)
+            }
+        }
+    }
+
+    private val _isConfigLoaded = MutableStateFlow(false)
+    val isConfigLoaded: StateFlow<Boolean> = _isConfigLoaded.asStateFlow()
+
+    private val _ephemeralConversations = MutableStateFlow<Map<Long, ConversationEntity>>(emptyMap())
+    private val _ephemeralMessages = MutableStateFlow<Map<Long, List<MessageEntity>>>(emptyMap())
+    private var nextEphemeralConvId = -1L
+    private var nextEphemeralMsgId = -1L
+
+    val apiConfig: StateFlow<ApiConfig> = repository.apiConfigFlow
+        .onEach { config ->
+            _isConfigLoaded.value = true
+            if (!config.isOfflineNano) {
+                clearAllEphemeralState()
+                val currentId = _selectedConversationId.value
+                if (currentId != null && currentId > 0L) {
+                    viewModelScope.launch {
+                        if (repository.getConversationOnce(currentId)?.isOfflineOnly == true) {
+                            _selectedConversationId.value = null
+                        }
+                    }
+                }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = ApiConfig()
+        )
+
+    val aiProfiles: StateFlow<List<AiProfileEntity>> = repository.aiProfilesFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = DefaultAiProfiles.defaults
+    )
+
+    val allCalendarEvents: StateFlow<List<CalendarEventEntity>> = repository.allCalendarEventsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    private val _selectedCalendarPersonaId = MutableStateFlow<String?>(null)
+    val selectedCalendarPersonaId: StateFlow<String?> = _selectedCalendarPersonaId.asStateFlow()
+
+    private val _isGeneratingCalendarMemory = MutableStateFlow(false)
+    val isGeneratingCalendarMemory: StateFlow<Boolean> = _isGeneratingCalendarMemory.asStateFlow()
+
+    private val _isEvaluatingRelationship = MutableStateFlow(false)
+    val isEvaluatingRelationship: StateFlow<Boolean> = _isEvaluatingRelationship.asStateFlow()
+
+    private val _calendarFeedback = MutableStateFlow<String?>(null)
+    val calendarFeedback: StateFlow<String?> = _calendarFeedback.asStateFlow()
+
+    val userNotebookPages: StateFlow<List<UserNotebookPageEntity>> = repository.userNotebookPagesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val allAiDiaryPages: StateFlow<List<AiDiaryPageEntity>> = repository.allAiDiaryPagesFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    private val _isUpdatingAiDiary = MutableStateFlow(false)
+    val isUpdatingAiDiary: StateFlow<Boolean> = _isUpdatingAiDiary.asStateFlow()
+
+    private val _diaryFeedback = MutableStateFlow<String?>(null)
+    val diaryFeedback: StateFlow<String?> = _diaryFeedback.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    val conversations: StateFlow<List<ConversationEntity>> = combine(
+        repository.conversationsFlow,
+        aiProfiles,
+        apiConfig,
+        _ephemeralConversations,
+        _searchQuery
+    ) { list, profiles, config, ephemeralMap, query ->
+        val visibleRoom = if (config.isOfflineNano) {
+            list
+        } else {
+            list.filter { !it.isOfflineOnly }
+        }
+        val visibleEphemeral = if (config.isOfflineNano &&
+            config.offlineChatStorageMode == OfflineChatStorageMode.DO_NOT_SAVE
+        ) {
+            ephemeralMap.values.sortedByDescending { it.updatedAt }
+        } else {
+            emptyList()
+        }
+        val combined = visibleEphemeral + visibleRoom
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            combined
+        } else {
+            val profilesById = profiles.associateBy { it.id }
+            combined.filter { conv ->
+                val matchedProfile = profilesById[conv.personaId]
+                conv.title.contains(trimmed, ignoreCase = true) ||
+                    conv.lastMessagePreview.contains(trimmed, ignoreCase = true) ||
+                    conv.personaName.contains(trimmed, ignoreCase = true) ||
+                    (matchedProfile?.name?.contains(trimmed, ignoreCase = true) == true) ||
+                    (matchedProfile?.nickname?.contains(trimmed, ignoreCase = true) == true)
+            }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    val diaryConversedProfiles: StateFlow<List<AiProfileEntity>> = combine(
+        conversations,
+        aiProfiles,
+        allAiDiaryPages
+    ) { convList, profiles, diaryPages ->
+        val activityOrder = linkedMapOf<String, Long>()
+        convList.sortedByDescending { it.updatedAt }.forEach { conv ->
+            if (conv.isGroup) {
+                conv.parsedParticipantIds().forEach { pid ->
+                    if (!activityOrder.containsKey(pid)) {
+                        activityOrder[pid] = conv.updatedAt
+                    }
+                }
+            } else if (conv.personaId.isNotBlank()) {
+                if (!activityOrder.containsKey(conv.personaId)) {
+                    activityOrder[conv.personaId] = conv.updatedAt
+                }
+            }
+        }
+        diaryPages.forEach { page ->
+            val current = activityOrder[page.personaId] ?: 0L
+            if (page.updatedAt > current) {
+                activityOrder[page.personaId] = page.updatedAt
+            }
+        }
+        val profilesById = profiles.associateBy { it.id }
+        activityOrder.entries
+            .sortedByDescending { it.value }
+            .mapNotNull { profilesById[it.key] }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    private val _historySearchQuery = MutableStateFlow("")
+    val historySearchQuery: StateFlow<String> = _historySearchQuery.asStateFlow()
+
+    private val _historyPersonaFilter = MutableStateFlow<String?>(null)
+    val historyPersonaFilter: StateFlow<String?> = _historyPersonaFilter.asStateFlow()
+
+    val filteredHistory: StateFlow<List<HistoryMessageItem>> = combine(
+        repository.allHistoryMessagesFlow,
+        apiConfig,
+        _historySearchQuery,
+        _historyPersonaFilter
+    ) { items, config, query, personaId ->
+        val trimmed = query.trim()
+        items.filter { item ->
+            val isUser = item.message.role == MessageRole.USER
+            val offlineAllowed = !item.isOfflineOnly || config.isOfflineNano
+            val matchesPersona = personaId == null || item.personaId == personaId
+            val matchesQuery = trimmed.isBlank() ||
+                item.message.content.contains(trimmed, ignoreCase = true) ||
+                item.conversationTitle.contains(trimmed, ignoreCase = true) ||
+                item.personaName.contains(trimmed, ignoreCase = true)
+            isUser && offlineAllowed && matchesPersona && matchesQuery
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    private val _selectedConversationId = MutableStateFlow<Long?>(null)
+    val selectedConversationId: StateFlow<Long?> = _selectedConversationId.asStateFlow()
+
+    private val _targetScrollMessageId = MutableStateFlow<Long?>(null)
+    val targetScrollMessageId: StateFlow<Long?> = _targetScrollMessageId.asStateFlow()
+
+    val activeConversation: StateFlow<ConversationEntity?> = _selectedConversationId
+        .flatMapLatest { id ->
+            when {
+                id == null -> flowOf(null)
+                id < 0L -> _ephemeralConversations.map { it[id] }
+                else -> repository.observeConversation(id)
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null
+        )
+
+    val activeProfile: StateFlow<AiProfileEntity?> = activeConversation
+        .flatMapLatest { conv ->
+            if (conv == null) flowOf(null) else repository.observeProfile(conv.personaId)
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null
+        )
+
+    val activeMessages: StateFlow<List<MessageEntity>> = _selectedConversationId
+        .flatMapLatest { id ->
+            when {
+                id == null -> flowOf(emptyList())
+                id < 0L -> _ephemeralMessages.map { it[id].orEmpty() }
+                else -> combine(
+                    repository.observeMessages(id),
+                    _ephemeralMessages,
+                    apiConfig
+                ) { roomMsgs, ephMap, config ->
+                    val ephMsgs = if (config.isOfflineNano &&
+                        config.offlineChatStorageMode == OfflineChatStorageMode.DO_NOT_SAVE
+                    ) {
+                        ephMap[id].orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                    roomMsgs + ephMsgs
+                }
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    private val _sendingConversationIds = MutableStateFlow<Set<Long>>(emptySet())
+    val sendingConversationIds: StateFlow<Set<Long>> = _sendingConversationIds.asStateFlow()
+
+    private val _sendingTargetPersonaByConvId = MutableStateFlow<Map<Long, String>>(emptyMap())
+    val sendingTargetPersonaByConvId: StateFlow<Map<Long, String>> =
+        _sendingTargetPersonaByConvId.asStateFlow()
+
+    private val _showApiKeySheet = MutableStateFlow(false)
+    val showApiKeySheet: StateFlow<Boolean> = _showApiKeySheet.asStateFlow()
+
+    private val _showThemeSheet = MutableStateFlow(false)
+    val showThemeSheet: StateFlow<Boolean> = _showThemeSheet.asStateFlow()
+
+    private val _showUserProfileSheet = MutableStateFlow(false)
+    val showUserProfileSheet: StateFlow<Boolean> = _showUserProfileSheet.asStateFlow()
+
+    private val _isAiEditorOpen = MutableStateFlow(false)
+    val isAiEditorOpen: StateFlow<Boolean> = _isAiEditorOpen.asStateFlow()
+
+    private val _editingAiProfile = MutableStateFlow<AiProfileEntity?>(null)
+    val editingAiProfile: StateFlow<AiProfileEntity?> = _editingAiProfile.asStateFlow()
+
+    private val _isGroupEditorOpen = MutableStateFlow(false)
+    val isGroupEditorOpen: StateFlow<Boolean> = _isGroupEditorOpen.asStateFlow()
+
+    private val _editingGroupConversation = MutableStateFlow<ConversationEntity?>(null)
+    val editingGroupConversation: StateFlow<ConversationEntity?> =
+        _editingGroupConversation.asStateFlow()
+
+    private val _isNovelPickerOpen = MutableStateFlow(false)
+    val isNovelPickerOpen: StateFlow<Boolean> = _isNovelPickerOpen.asStateFlow()
+
+    private val _showAppTutorial = MutableStateFlow(false)
+    val showAppTutorial: StateFlow<Boolean> = _showAppTutorial.asStateFlow()
+
+    private val _pendingMessageToSend = MutableStateFlow<Triple<Long, String, String?>?>(null)
+    private val _pendingGroupTurn = MutableStateFlow<Pair<Long, String>?>(null)
+    private val _pendingCallAfterApiKey = MutableStateFlow<Pair<PendingCallTarget, CallIntegrationMode>?>(null)
+    private val _pendingNovelChoice = MutableStateFlow<Pair<Long, String>?>(null)
+    private val _pendingNovelOpeningConvId = MutableStateFlow<Long?>(null)
+
+    private val _pendingCallTarget = MutableStateFlow<PendingCallTarget?>(null)
+    val pendingCallTarget: StateFlow<PendingCallTarget?> = _pendingCallTarget.asStateFlow()
+
+    private val _activeCallState = MutableStateFlow<ActiveCallState?>(null)
+    val activeCallState: StateFlow<ActiveCallState?> = _activeCallState.asStateFlow()
+
+    private val _showMacroPermissionsDialog = MutableStateFlow(false)
+    val showMacroPermissionsDialog: StateFlow<Boolean> = _showMacroPermissionsDialog.asStateFlow()
+
+    private val _connectionTestState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
+    val connectionTestState: StateFlow<ConnectionTestState> = _connectionTestState.asStateFlow()
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun updateHistorySearchQuery(query: String) {
+        _historySearchQuery.value = query
+    }
+
+    fun setHistoryPersonaFilter(personaId: String?) {
+        _historyPersonaFilter.value = personaId
+    }
+
+    fun selectConversation(conversationId: Long?, highlightMessageId: Long? = null) {
+        _selectedConversationId.value = conversationId
+        _targetScrollMessageId.value = highlightMessageId
+    }
+
+    fun clearTargetScrollMessage() {
+        _targetScrollMessageId.value = null
+    }
+
+    private fun isDoNotSaveOffline(config: ApiConfig = apiConfig.value): Boolean =
+        config.isOfflineNano && config.offlineChatStorageMode == OfflineChatStorageMode.DO_NOT_SAVE
+
+    private fun clearAllEphemeralState() {
+        _ephemeralConversations.value = emptyMap()
+        _ephemeralMessages.value = emptyMap()
+        val currentId = _selectedConversationId.value
+        if (currentId != null && currentId < 0L) {
+            _selectedConversationId.value = null
+        }
+    }
+
+    fun startNewConversation(
+        profile: AiProfileEntity = aiProfiles.value.firstOrNull() ?: DefaultAiProfiles.defaults.first(),
+        onCreated: (Long) -> Unit = {}
+    ) {
+        val config = apiConfig.value
+        if (isDoNotSaveOffline(config)) {
+            val existingVirtual = _ephemeralConversations.value.values.firstOrNull {
+                !it.isGroup && it.personaId == profile.id
+            }
+            val virtualId = if (existingVirtual != null) {
+                existingVirtual.id
+            } else {
+                val id = nextEphemeralConvId--
+                val now = System.currentTimeMillis()
+                val opening = profile.openingPrompt.trim()
+                val displayName = profile.displayName()
+                val virtualConv = ConversationEntity(
+                    id = id,
+                    title = displayName,
+                    personaId = profile.id,
+                    personaName = displayName,
+                    personaTagline = profile.tagline,
+                    lastMessagePreview = opening.ifBlank { profile.tagline }.replace('\n', ' '),
+                    updatedAt = now,
+                    createdAt = now,
+                    isOfflineOnly = true
+                )
+                _ephemeralConversations.value = _ephemeralConversations.value + (id to virtualConv)
+                if (opening.isNotBlank()) {
+                    val openingMsg = MessageEntity(
+                        id = nextEphemeralMsgId--,
+                        conversationId = id,
+                        role = MessageRole.ASSISTANT,
+                        content = opening,
+                        timestamp = now,
+                        senderPersonaId = profile.id
+                    )
+                    _ephemeralMessages.value = _ephemeralMessages.value + (id to listOf(openingMsg))
+                }
+                id
+            }
+            _selectedConversationId.value = virtualId
+            _targetScrollMessageId.value = null
+            onCreated(virtualId)
+            return
+        }
+
+        viewModelScope.launch {
+            val isOfflineOnly = config.isOfflineNano &&
+                config.offlineChatStorageMode == OfflineChatStorageMode.SEPARATE_OFFLINE
+            val id = repository.createConversation(profile, isOfflineOnly = isOfflineOnly)
+            _selectedConversationId.value = id
+            _targetScrollMessageId.value = null
+            onCreated(id)
+        }
+    }
+
+    fun openGroupCreator() {
+        _editingGroupConversation.value = null
+        _isGroupEditorOpen.value = true
+    }
+
+    fun openGroupEditor(conversation: ConversationEntity) {
+        _editingGroupConversation.value = conversation
+        _isGroupEditorOpen.value = true
+    }
+
+    fun dismissGroupEditor() {
+        _isGroupEditorOpen.value = false
+        _editingGroupConversation.value = null
+    }
+
+    fun createGroupConversation(
+        title: String,
+        participants: List<AiProfileEntity>,
+        onCreated: (Long) -> Unit = {}
+    ) {
+        if (participants.size < 2) return
+        val config = apiConfig.value
+        if (isDoNotSaveOffline(config)) {
+            val id = nextEphemeralConvId--
+            val now = System.currentTimeMillis()
+            val cleanTitle = title.trim().ifBlank {
+                participants.joinToString(", ") { it.displayName() }.take(42)
+            }
+            val namesSummary = participants.joinToString(" • ") { it.displayName() }
+            val virtualConv = ConversationEntity(
+                id = id,
+                title = cleanTitle,
+                personaId = participants.first().id,
+                personaName = cleanTitle,
+                personaTagline = namesSummary,
+                lastMessagePreview = "Roleplay grupal • $namesSummary",
+                updatedAt = now,
+                createdAt = now,
+                isGroup = true,
+                participantIds = participants.joinToString(",") { it.id },
+                isOfflineOnly = true
+            )
+            _ephemeralConversations.value = _ephemeralConversations.value + (id to virtualConv)
+            _isGroupEditorOpen.value = false
+            _editingGroupConversation.value = null
+            _selectedConversationId.value = id
+            _targetScrollMessageId.value = null
+            onCreated(id)
+            return
+        }
+
+        viewModelScope.launch {
+            val isOfflineOnly = config.isOfflineNano &&
+                config.offlineChatStorageMode == OfflineChatStorageMode.SEPARATE_OFFLINE
+            val id = repository.createGroupConversation(
+                title = title,
+                participants = participants,
+                isOfflineOnly = isOfflineOnly
+            )
+            _isGroupEditorOpen.value = false
+            _editingGroupConversation.value = null
+            _selectedConversationId.value = id
+            _targetScrollMessageId.value = null
+            onCreated(id)
+        }
+    }
+
+    fun updateGroupConversation(
+        conversationId: Long,
+        title: String,
+        participants: List<AiProfileEntity>
+    ) {
+        if (participants.size < 2) return
+        if (conversationId < 0L) {
+            val existing = _ephemeralConversations.value[conversationId] ?: return
+            val cleanTitle = title.trim().ifBlank {
+                participants.joinToString(", ") { it.displayName() }.take(42)
+            }
+            val namesSummary = participants.joinToString(" • ") { it.displayName() }
+            _ephemeralConversations.value = _ephemeralConversations.value + (
+                conversationId to existing.copy(
+                    title = cleanTitle,
+                    personaId = participants.first().id,
+                    personaName = cleanTitle,
+                    personaTagline = namesSummary,
+                    participantIds = participants.joinToString(",") { it.id }
+                )
+                )
+            _isGroupEditorOpen.value = false
+            _editingGroupConversation.value = null
+            return
+        }
+        viewModelScope.launch {
+            repository.updateGroupConversation(conversationId, title, participants)
+            _isGroupEditorOpen.value = false
+            _editingGroupConversation.value = null
+        }
+    }
+
+    fun sendMessage(conversationId: Long, text: String, imagePath: String? = null) {
+        val cleanText = text.trim()
+        val cleanImage = imagePath?.takeIf { it.isNotBlank() }
+        if (cleanText.isBlank() && cleanImage == null) return
+
+        onUserSessionActive()
+
+        val isGroup = (_ephemeralConversations.value[conversationId]
+            ?: conversations.value.firstOrNull { it.id == conversationId })?.isGroup == true
+        if (!isGroup && !apiConfig.value.isAiReady) {
+            _pendingMessageToSend.value = Triple(conversationId, cleanText, cleanImage)
+            openApiKeySheet()
+            return
+        }
+
+        launchSend(conversationId, cleanText, cleanImage)
+    }
+
+    private fun launchSend(conversationId: Long, text: String, imagePath: String? = null) {
+        if (_sendingConversationIds.value.contains(conversationId)) return
+        val useEphemeral = conversationId < 0L || isDoNotSaveOffline()
+        if (useEphemeral) {
+            launchEphemeralSend(conversationId, text, imagePath)
+            return
+        }
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            try {
+                val res = repository.sendMessage(conversationId, text, imagePath)
+                if (res.isSuccess) {
+                    val conv = repository.getConversationOnce(conversationId)
+                    if (conv != null && !conv.isGroup && !conv.isOfflineOnly) {
+                        launch {
+                            repository.syncTodayAiDiaryPage(
+                                personaId = conv.personaId,
+                                forceEdit = false,
+                                isBackgroundAuto = true
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+            }
+        }
+    }
+
+    private fun launchEphemeralSend(conversationId: Long, text: String, imagePath: String? = null) {
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            try {
+                val conv = _ephemeralConversations.value[conversationId]
+                    ?: repository.getConversationOnce(conversationId)
+                    ?: return@launch
+                val now = System.currentTimeMillis()
+                val userMsg = MessageEntity(
+                    id = nextEphemeralMsgId--,
+                    conversationId = conversationId,
+                    role = MessageRole.USER,
+                    content = text,
+                    timestamp = now,
+                    imagePath = imagePath
+                )
+                val currentEph = _ephemeralMessages.value[conversationId].orEmpty() + userMsg
+                _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to currentEph)
+
+                if (conversationId < 0L) {
+                    val previewSnippet = when {
+                        !imagePath.isNullOrBlank() && text.isBlank() -> "📷 Imagen"
+                        !imagePath.isNullOrBlank() -> "📷 ${text.replace('\n', ' ')}"
+                        else -> text.replace('\n', ' ')
+                    }
+                    val titleSource = text.ifBlank { "📷 Imagen" }.replace('\n', ' ')
+                    val updatedTitle = if (!conv.isGroup && conv.title == conv.personaName) {
+                        titleSource.take(38).let { if (titleSource.length > 38) "$it…" else it }
+                    } else {
+                        conv.title
+                    }
+                    _ephemeralConversations.value = _ephemeralConversations.value + (
+                        conversationId to conv.copy(
+                            title = updatedTitle,
+                            lastMessagePreview = "Tú: $previewSnippet",
+                            updatedAt = now
+                        )
+                        )
+                }
+
+                if (conv.isGroup) return@launch
+
+                val roomHistory = if (conversationId > 0L) {
+                    repository.getMessagesOnce(conversationId)
+                } else {
+                    emptyList()
+                }
+                val fullHistory = roomHistory + currentEph
+                val replyResult = repository.generateEphemeralSingleReply(
+                    personaId = conv.personaId,
+                    history = fullHistory
+                )
+                replyResult.fold(
+                    onSuccess = { (reply, modelUsed) ->
+                        val replyTime = System.currentTimeMillis()
+                        val aiMsg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ASSISTANT,
+                            content = reply,
+                            timestamp = replyTime,
+                            modelUsed = modelUsed,
+                            senderPersonaId = conv.personaId
+                        )
+                        val latestEph = _ephemeralMessages.value[conversationId].orEmpty() + aiMsg
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to latestEph)
+                        if (conversationId < 0L) {
+                            _ephemeralConversations.value[conversationId]?.let { latestConv ->
+                                _ephemeralConversations.value = _ephemeralConversations.value + (
+                                    conversationId to latestConv.copy(
+                                        lastMessagePreview = reply.replace('\n', ' '),
+                                        updatedAt = replyTime
+                                    )
+                                    )
+                            }
+                        }
+                    },
+                    onFailure = { error ->
+                        val errMsg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ERROR,
+                            content = error.message ?: "No se pudo obtener respuesta.",
+                            timestamp = System.currentTimeMillis()
+                        )
+                        val latestEph = _ephemeralMessages.value[conversationId].orEmpty() + errMsg
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to latestEph)
+                    }
+                )
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+            }
+        }
+    }
+
+    fun triggerGroupAiTurn(conversationId: Long, targetProfileId: String) {
+        if (!apiConfig.value.isAiReady) {
+            _pendingGroupTurn.value = conversationId to targetProfileId
+            openApiKeySheet()
+            return
+        }
+        launchGroupAiTurn(conversationId, targetProfileId)
+    }
+
+    private fun launchGroupAiTurn(conversationId: Long, targetProfileId: String) {
+        if (_sendingConversationIds.value.contains(conversationId)) return
+        if (conversationId < 0L || isDoNotSaveOffline()) {
+            launchEphemeralGroupAiTurn(conversationId, targetProfileId)
+            return
+        }
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            _sendingTargetPersonaByConvId.value =
+                _sendingTargetPersonaByConvId.value + (conversationId to targetProfileId)
+            try {
+                val res = repository.generateGroupAiTurn(conversationId, targetProfileId)
+                if (res.isSuccess) {
+                    val conv = repository.getConversationOnce(conversationId)
+                    if (conv != null && !conv.isOfflineOnly) {
+                        launch {
+                            repository.syncTodayAiDiaryPage(
+                                personaId = targetProfileId,
+                                forceEdit = false,
+                                isBackgroundAuto = true
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+                _sendingTargetPersonaByConvId.value =
+                    _sendingTargetPersonaByConvId.value - conversationId
+            }
+        }
+    }
+
+    private fun launchEphemeralGroupAiTurn(conversationId: Long, targetProfileId: String) {
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            _sendingTargetPersonaByConvId.value =
+                _sendingTargetPersonaByConvId.value + (conversationId to targetProfileId)
+            try {
+                val conv = _ephemeralConversations.value[conversationId]
+                    ?: repository.getConversationOnce(conversationId)
+                    ?: return@launch
+                if (!conv.isGroup) return@launch
+                val roomHistory = if (conversationId > 0L) {
+                    repository.getMessagesOnce(conversationId)
+                } else {
+                    emptyList()
+                }
+                val combinedHistory = roomHistory + _ephemeralMessages.value[conversationId].orEmpty()
+                val replyResult = repository.generateEphemeralGroupReply(
+                    conversation = conv,
+                    targetProfileId = targetProfileId,
+                    rawHistory = combinedHistory
+                )
+                replyResult.fold(
+                    onSuccess = { (reply, modelUsed) ->
+                        val replyTime = System.currentTimeMillis()
+                        val aiMsg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ASSISTANT,
+                            content = reply,
+                            timestamp = replyTime,
+                            modelUsed = modelUsed,
+                            senderPersonaId = targetProfileId
+                        )
+                        val latestEph = _ephemeralMessages.value[conversationId].orEmpty() + aiMsg
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to latestEph)
+                        if (conversationId < 0L) {
+                            val speakerName = repository.getProfileOrDefault(targetProfileId).displayName()
+                            _ephemeralConversations.value[conversationId]?.let { latestConv ->
+                                _ephemeralConversations.value = _ephemeralConversations.value + (
+                                    conversationId to latestConv.copy(
+                                        lastMessagePreview = "$speakerName: ${reply.replace('\n', ' ')}",
+                                        updatedAt = replyTime
+                                    )
+                                    )
+                            }
+                        }
+                    },
+                    onFailure = { error ->
+                        val errMsg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ERROR,
+                            content = error.message ?: "No se pudo obtener respuesta.",
+                            timestamp = System.currentTimeMillis(),
+                            senderPersonaId = targetProfileId
+                        )
+                        val latestEph = _ephemeralMessages.value[conversationId].orEmpty() + errMsg
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to latestEph)
+                    }
+                )
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+                _sendingTargetPersonaByConvId.value =
+                    _sendingTargetPersonaByConvId.value - conversationId
+            }
+        }
+    }
+
+    fun retryLastTurn(conversationId: Long) {
+        if (!apiConfig.value.isAiReady) {
+            openApiKeySheet()
+            return
+        }
+        if (_sendingConversationIds.value.contains(conversationId)) return
+        if (conversationId < 0L || isDoNotSaveOffline()) {
+            retryEphemeralLastTurn(conversationId)
+            return
+        }
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            try {
+                repository.retryLastTurn(conversationId)
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+            }
+        }
+    }
+
+    private fun retryEphemeralLastTurn(conversationId: Long) {
+        val currentEph = _ephemeralMessages.value[conversationId].orEmpty()
+        val last = currentEph.lastOrNull() ?: return
+        val failedTargetId = last.senderPersonaId
+        if (last.role == MessageRole.ERROR) {
+            _ephemeralMessages.value = _ephemeralMessages.value + (
+                conversationId to currentEph.dropLast(1)
+                )
+        }
+        val conv = _ephemeralConversations.value[conversationId]
+            ?: conversations.value.firstOrNull { it.id == conversationId }
+            ?: return
+        if (conv.isGroup) {
+            val targetId = failedTargetId ?: conv.parsedParticipantIds().firstOrNull() ?: return
+            launchEphemeralGroupAiTurn(conversationId, targetId)
+            return
+        }
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            try {
+                val roomHistory = if (conversationId > 0L) {
+                    repository.getMessagesOnce(conversationId)
+                } else {
+                    emptyList()
+                }
+                val combined = roomHistory + _ephemeralMessages.value[conversationId].orEmpty()
+                if (combined.none { it.role == MessageRole.USER }) return@launch
+                val replyResult = repository.generateEphemeralSingleReply(conv.personaId, combined)
+                replyResult.fold(
+                    onSuccess = { (reply, modelUsed) ->
+                        val aiMsg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ASSISTANT,
+                            content = reply,
+                            timestamp = System.currentTimeMillis(),
+                            modelUsed = modelUsed,
+                            senderPersonaId = conv.personaId
+                        )
+                        val latestEph = _ephemeralMessages.value[conversationId].orEmpty() + aiMsg
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to latestEph)
+                    },
+                    onFailure = { error ->
+                        val errMsg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ERROR,
+                            content = error.message ?: "No se pudo obtener respuesta.",
+                            timestamp = System.currentTimeMillis()
+                        )
+                        val latestEph = _ephemeralMessages.value[conversationId].orEmpty() + errMsg
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to latestEph)
+                    }
+                )
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+            }
+        }
+    }
+
+    fun editMessage(messageId: Long, conversationId: Long, newContent: String) {
+        if (messageId < 0L || conversationId < 0L) {
+            val clean = newContent.trim()
+            if (clean.isBlank()) return
+            val list = _ephemeralMessages.value[conversationId].orEmpty().map { msg ->
+                if (msg.id == messageId) msg.copy(content = clean, isEdited = true) else msg
+            }
+            _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to list)
+            return
+        }
+        viewModelScope.launch {
+            repository.editMessage(messageId, conversationId, newContent)
+        }
+    }
+
+    fun rewindConversationToMessage(conversationId: Long, messageId: Long) {
+        if (messageId < 0L || conversationId < 0L) {
+            val list = _ephemeralMessages.value[conversationId].orEmpty()
+            val idx = list.indexOfFirst { it.id == messageId }
+            if (idx >= 0) {
+                _ephemeralMessages.value = _ephemeralMessages.value + (
+                    conversationId to list.take(idx + 1)
+                    )
+            }
+            return
+        }
+        viewModelScope.launch {
+            _ephemeralMessages.value = _ephemeralMessages.value - conversationId
+            repository.rewindConversationToMessage(conversationId, messageId)
+        }
+    }
+
+    fun deleteSingleMessage(messageId: Long, conversationId: Long) {
+        if (messageId < 0L || conversationId < 0L) {
+            val list = _ephemeralMessages.value[conversationId].orEmpty()
+                .filterNot { it.id == messageId }
+            _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to list)
+            return
+        }
+        viewModelScope.launch {
+            repository.deleteSingleMessage(messageId, conversationId)
+        }
+    }
+
+    fun clearConversation(conversationId: Long) {
+        if (conversationId < 0L || isDoNotSaveOffline()) {
+            discardEphemeralSession(conversationId)
+            return
+        }
+        viewModelScope.launch {
+            repository.clearConversationMessages(conversationId)
+        }
+    }
+
+    fun discardEphemeralSession(conversationId: Long) {
+        if (conversationId < 0L) {
+            val conv = _ephemeralConversations.value[conversationId]
+            val profile = conv?.let { aiProfiles.value.firstOrNull { p -> p.id == it.personaId } }
+            val opening = profile?.openingPrompt?.trim().orEmpty()
+            if (conv != null && !conv.isGroup && !conv.isVisualNovel && opening.isNotBlank()) {
+                val now = System.currentTimeMillis()
+                _ephemeralMessages.value = _ephemeralMessages.value + (
+                    conversationId to listOf(
+                        MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ASSISTANT,
+                            content = opening,
+                            timestamp = now,
+                            senderPersonaId = conv.personaId
+                        )
+                    )
+                    )
+            } else {
+                _ephemeralMessages.value = _ephemeralMessages.value - conversationId
+            }
+        } else {
+            _ephemeralMessages.value = _ephemeralMessages.value - conversationId
+        }
+    }
+
+    fun deleteConversation(conversationId: Long) {
+        if (conversationId < 0L) {
+            if (_selectedConversationId.value == conversationId) {
+                _selectedConversationId.value = null
+            }
+            _ephemeralConversations.value = _ephemeralConversations.value - conversationId
+            _ephemeralMessages.value = _ephemeralMessages.value - conversationId
+            return
+        }
+        viewModelScope.launch {
+            if (_selectedConversationId.value == conversationId) {
+                _selectedConversationId.value = null
+            }
+            _ephemeralMessages.value = _ephemeralMessages.value - conversationId
+            repository.deleteConversation(conversationId)
+        }
+    }
+
+    fun openAiEditor(profile: AiProfileEntity? = null) {
+        _editingAiProfile.value = profile
+        _isAiEditorOpen.value = true
+    }
+
+    fun dismissAiEditor() {
+        _isAiEditorOpen.value = false
+        _editingAiProfile.value = null
+    }
+
+    suspend fun importPickedAvatar(uri: Uri): String? =
+        AvatarStorage.copyPickedAvatarToInternal(getApplication(), uri)
+
+    suspend fun importPickedChatImage(uri: Uri): String? =
+        AvatarStorage.copyPickedChatImageToInternal(getApplication(), uri)
+
+    fun saveAiNicknames(nicknames: Map<String, String>) {
+        viewModelScope.launch {
+            repository.updateAiNicknames(nicknames)
+            val profilesById = aiProfiles.value.associateBy { it.id }
+            val updatedEph = _ephemeralConversations.value.mapValues { (_, conv) ->
+                if (conv.isGroup) {
+                    conv
+                } else {
+                    val rawNick = nicknames[conv.personaId]?.trim()
+                    val baseProfile = profilesById[conv.personaId]
+                    if (rawNick != null && baseProfile != null) {
+                        val newDisplay = rawNick.ifBlank { baseProfile.name }
+                        val newTitle = if (conv.title == conv.personaName || conv.title == baseProfile.name) {
+                            newDisplay
+                        } else {
+                            conv.title
+                        }
+                        conv.copy(title = newTitle, personaName = newDisplay)
+                    } else {
+                        conv
+                    }
+                }
+            }
+            _ephemeralConversations.value = updatedEph
+        }
+    }
+
+    suspend fun sophisticateOpeningIntro(
+        aiName: String,
+        personality: String,
+        behaviors: String,
+        draftIntro: String
+    ): Result<String> = repository.sophisticateOpeningIntro(
+        aiName = aiName,
+        personality = personality,
+        behaviors = behaviors,
+        draftIntro = draftIntro
+    )
+
+    data class PendingMacroDraft(
+        val title: String,
+        val targetPackage: String,
+        val targetAppName: String,
+        val triggerContext: String,
+        val cooldownMinutes: Int,
+        val isEnabled: Boolean
+    )
+
+    fun saveAiProfile(
+        existingId: String?,
+        name: String,
+        tagline: String,
+        appearance: String,
+        personality: String,
+        behaviorInstructions: String,
+        responseStyle: String,
+        avatarType: String,
+        avatarPath: String?,
+        openingPrompt: String,
+        voiceMode: String = VoiceConfigMode.BANK,
+        voicePresetId: String = "sweet_soft",
+        voicePrompt: String = "",
+        pendingMacros: List<PendingMacroDraft> = emptyList(),
+        startChatIfNew: Boolean = false,
+        onChatCreated: (Long) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val saved = repository.saveAiProfile(
+                existingId = existingId,
+                name = name,
+                tagline = tagline,
+                appearance = appearance,
+                personality = personality,
+                behaviorInstructions = behaviorInstructions,
+                responseStyle = responseStyle,
+                avatarType = avatarType,
+                avatarPath = avatarPath,
+                openingPrompt = openingPrompt,
+                voiceMode = voiceMode,
+                voicePresetId = voicePresetId,
+                voicePrompt = voicePrompt
+            )
+            _activeCallState.value?.let { call ->
+                if (call.profile.id == saved.id) {
+                    _activeCallState.value = call.copy(profile = saved)
+                }
+            }
+            pendingMacros.forEach { draft ->
+                repository.saveMacro(
+                    existingId = null,
+                    personaId = saved.id,
+                    title = draft.title,
+                    targetPackage = draft.targetPackage,
+                    targetAppName = draft.targetAppName,
+                    triggerContext = draft.triggerContext,
+                    cooldownMinutes = draft.cooldownMinutes,
+                    isEnabled = draft.isEnabled
+                )
+            }
+            _isAiEditorOpen.value = false
+            _editingAiProfile.value = null
+            if (existingId == null && startChatIfNew) {
+                val convId = repository.createConversation(saved)
+                _selectedConversationId.value = convId
+                onChatCreated(convId)
+            }
+        }
+    }
+
+    fun deleteCustomAiProfile(profileId: String) {
+        viewModelScope.launch {
+            repository.deleteCustomAiProfile(profileId)
+            _isAiEditorOpen.value = false
+            _editingAiProfile.value = null
+        }
+    }
+
+    fun openApiKeySheet() {
+        _connectionTestState.value = ConnectionTestState.Idle
+        _showApiKeySheet.value = true
+    }
+
+    fun dismissApiKeySheet() {
+        _showApiKeySheet.value = false
+        _connectionTestState.value = ConnectionTestState.Idle
+        _pendingMessageToSend.value = null
+        _pendingGroupTurn.value = null
+        _pendingCallAfterApiKey.value = null
+        _pendingNovelChoice.value = null
+        _pendingNovelOpeningConvId.value = null
+    }
+
+    fun saveApiConfig(
+        apiKey: String,
+        provider: AiProvider,
+        model: String,
+        customBaseUrl: String
+    ) {
+        viewModelScope.launch {
+            repository.saveApiConfig(apiKey, provider, model, customBaseUrl)
+            _showApiKeySheet.value = false
+            _connectionTestState.value = ConnectionTestState.Idle
+            val pending = _pendingMessageToSend.value
+            val pendingGroup = _pendingGroupTurn.value
+            val pendingCall = _pendingCallAfterApiKey.value
+            val pendingNovelChoice = _pendingNovelChoice.value
+            val pendingNovelOpening = _pendingNovelOpeningConvId.value
+            _pendingMessageToSend.value = null
+            _pendingGroupTurn.value = null
+            _pendingCallAfterApiKey.value = null
+            _pendingNovelChoice.value = null
+            _pendingNovelOpeningConvId.value = null
+            val ready = provider == AiProvider.GEMINI_NANO || apiKey.isNotBlank()
+            if (pending != null && ready) {
+                launchSend(pending.first, pending.second, pending.third)
+            } else if (pendingGroup != null && ready) {
+                launchGroupAiTurn(pendingGroup.first, pendingGroup.second)
+            } else if (pendingCall != null && ready) {
+                launchCallSession(pendingCall.first, pendingCall.second)
+            } else if (pendingNovelChoice != null && ready) {
+                launchVisualNovelChoice(pendingNovelChoice.first, pendingNovelChoice.second)
+            } else if (pendingNovelOpening != null && ready) {
+                launchVisualNovelOpening(pendingNovelOpening)
+            }
+        }
+    }
+
+    fun clearApiKey() {
+        viewModelScope.launch {
+            repository.clearApiKey()
+            _connectionTestState.value = ConnectionTestState.Idle
+        }
+    }
+
+    fun openThemeSheet() {
+        _showThemeSheet.value = true
+    }
+
+    fun dismissThemeSheet() {
+        _showThemeSheet.value = false
+    }
+
+    private val _showUserProfileScreen = MutableStateFlow(false)
+    val showUserProfileScreen: StateFlow<Boolean> = _showUserProfileScreen.asStateFlow()
+
+    fun openUserProfileScreen() {
+        _showUserProfileScreen.value = true
+    }
+
+    fun dismissUserProfileScreen() {
+        _showUserProfileScreen.value = false
+    }
+
+    fun openUserProfileSheet() {
+        _showUserProfileSheet.value = true
+    }
+
+    fun dismissUserProfileSheet() {
+        _showUserProfileSheet.value = false
+    }
+
+    fun saveUserProfile(
+        name: String,
+        avatarPath: String?,
+        bannerPath: String?,
+        aboutForAi: String
+    ) {
+        viewModelScope.launch {
+            repository.saveUserProfile(name, avatarPath, bannerPath, aboutForAi)
+            _showUserProfileSheet.value = false
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            repository.setThemeMode(mode)
+        }
+    }
+
+    fun setThemePalette(palette: AppThemePalette) {
+        viewModelScope.launch {
+            repository.setThemePalette(palette)
+        }
+    }
+
+    fun setBubbleShapeStyle(style: BubbleShapeStyle) {
+        viewModelScope.launch {
+            repository.setBubbleShapeStyle(style)
+        }
+    }
+
+    fun setChatBackgroundStyle(style: ChatBackgroundStyle) {
+        viewModelScope.launch {
+            repository.setChatBackgroundStyle(style)
+        }
+    }
+
+    fun testConnection(
+        apiKey: String,
+        provider: AiProvider,
+        model: String,
+        customBaseUrl: String
+    ) {
+        viewModelScope.launch {
+            _connectionTestState.value = ConnectionTestState.Testing
+            val testConfig = ApiConfig(
+                apiKey = apiKey.trim(),
+                provider = provider,
+                model = model.trim().ifBlank { provider.defaultModel },
+                customBaseUrl = customBaseUrl.trim().ifBlank { "https://api.openai.com/v1" }
+            )
+            val result = repository.testConnection(testConfig)
+            _connectionTestState.value = result.fold(
+                onSuccess = { ConnectionTestState.Success(it) },
+                onFailure = {
+                    ConnectionTestState.Error(it.message ?: "Error al verificar la clave.")
+                }
+            )
+        }
+    }
+
+    fun openMacroPermissionsDialog() {
+        _showMacroPermissionsDialog.value = true
+    }
+
+    fun dismissMacroPermissionsDialog(markOnboardingShown: Boolean = true) {
+        _showMacroPermissionsDialog.value = false
+        if (markOnboardingShown) {
+            viewModelScope.launch {
+                repository.setMacroOnboardingShown(true)
+            }
+        }
+    }
+
+    fun markBetaWelcomeShown() {
+        viewModelScope.launch {
+            repository.setBetaWelcomeShown(true)
+        }
+    }
+
+    fun openAppTutorial() {
+        _showAppTutorial.value = true
+    }
+
+    fun dismissAppTutorial(markShown: Boolean = true) {
+        _showAppTutorial.value = false
+        if (markShown) {
+            viewModelScope.launch {
+                repository.setAppTutorialShown(true)
+            }
+        }
+    }
+
+    fun syncMacroMonitorService() {
+        val enabledCount = allMacros.value.count { it.isEnabled }
+        MacroMonitorService.syncMonitorState(getApplication(), enabledCount)
+    }
+
+    fun saveMacro(
+        existingId: Long?,
+        personaId: String,
+        title: String,
+        targetPackage: String,
+        targetAppName: String,
+        triggerContext: String,
+        cooldownMinutes: Int,
+        isEnabled: Boolean = true
+    ) {
+        viewModelScope.launch {
+            repository.saveMacro(
+                existingId = existingId,
+                personaId = personaId,
+                title = title,
+                targetPackage = targetPackage,
+                targetAppName = targetAppName,
+                triggerContext = triggerContext,
+                cooldownMinutes = cooldownMinutes,
+                isEnabled = isEnabled
+            )
+        }
+    }
+
+    fun setMacroEnabled(macroId: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setMacroEnabled(macroId, enabled)
+        }
+    }
+
+    fun deleteMacro(macroId: Long) {
+        viewModelScope.launch {
+            repository.deleteMacro(macroId)
+        }
+    }
+
+    suspend fun testMacroTrigger(macro: AiMacroEntity): Result<String> =
+        repository.executeMacroTrigger(getApplication(), macro)
+
+    // --- AI Voice Calls ---
+    fun requestCall(profile: AiProfileEntity, conversationId: Long? = null) {
+        _pendingCallTarget.value = PendingCallTarget(
+            profile = profile,
+            conversationId = conversationId
+        )
+    }
+
+    fun dismissPreCallDialog() {
+        _pendingCallTarget.value = null
+    }
+
+    fun confirmPreCallMode(mode: CallIntegrationMode) {
+        val target = _pendingCallTarget.value ?: return
+        _pendingCallTarget.value = null
+        if (!apiConfig.value.isAiReady) {
+            _pendingCallAfterApiKey.value = target to mode
+            openApiKeySheet()
+            return
+        }
+        launchCallSession(target, mode)
+    }
+
+    private fun launchCallSession(target: PendingCallTarget, mode: CallIntegrationMode) {
+        val isIndependent = mode == CallIntegrationMode.INDEPENDENT
+        val initialConvId = if (isIndependent) null else target.conversationId
+        _activeCallState.value = ActiveCallState(
+            profile = target.profile,
+            mode = mode,
+            conversationId = initialConvId,
+            isConnecting = true,
+            isThinking = true,
+            startedAtMillis = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            val result = repository.generateCallTurn(
+                personaId = target.profile.id,
+                isIndependent = isIndependent,
+                conversationId = initialConvId,
+                userUtterance = null,
+                independentHistory = emptyList(),
+                isOpeningGreeting = true
+            )
+            val current = _activeCallState.value ?: return@launch
+            result.fold(
+                onSuccess = { output ->
+                    val entry = CallTranscriptEntry(
+                        id = "ai_${System.nanoTime()}",
+                        isUser = false,
+                        text = output.aiReply
+                    )
+                    val nextHistory = if (isIndependent) {
+                        current.independentHistory + MessageEntity(
+                            conversationId = 0L,
+                            role = MessageRole.ASSISTANT,
+                            content = output.aiReply
+                        )
+                    } else {
+                        current.independentHistory
+                    }
+                    _activeCallState.value = current.copy(
+                        conversationId = output.resolvedConversationId ?: current.conversationId,
+                        isConnecting = false,
+                        isThinking = false,
+                        transcript = current.transcript + entry,
+                        independentHistory = nextHistory,
+                        latestAiSpeechText = output.aiReply,
+                        latestAiSpeechId = System.currentTimeMillis(),
+                        errorMessage = null
+                    )
+                },
+                onFailure = { error ->
+                    _activeCallState.value = current.copy(
+                        isConnecting = false,
+                        isThinking = false,
+                        errorMessage = error.message ?: "No se pudo conectar la llamada."
+                    )
+                }
+            )
+        }
+    }
+
+    fun sendCallTurn(rawText: String) {
+        val cleanText = rawText.trim()
+        if (cleanText.isBlank()) return
+        val current = _activeCallState.value ?: return
+        if (current.isThinking) return
+
+        val isIndependent = current.mode == CallIntegrationMode.INDEPENDENT
+        val userEntry = CallTranscriptEntry(
+            id = "user_${System.nanoTime()}",
+            isUser = true,
+            text = cleanText
+        )
+        val historyBeforeAi = current.independentHistory
+        val updatedIndependentAfterUser = if (isIndependent) {
+            historyBeforeAi + MessageEntity(
+                conversationId = 0L,
+                role = MessageRole.USER,
+                content = cleanText
+            )
+        } else {
+            historyBeforeAi
+        }
+
+        _activeCallState.value = current.copy(
+            isConnecting = false,
+            isThinking = true,
+            transcript = current.transcript + userEntry,
+            independentHistory = updatedIndependentAfterUser,
+            errorMessage = null
+        )
+
+        viewModelScope.launch {
+            val result = repository.generateCallTurn(
+                personaId = current.profile.id,
+                isIndependent = isIndependent,
+                conversationId = current.conversationId,
+                userUtterance = cleanText,
+                independentHistory = historyBeforeAi,
+                isOpeningGreeting = false
+            )
+            val latest = _activeCallState.value ?: return@launch
+            result.fold(
+                onSuccess = { output ->
+                    val aiEntry = CallTranscriptEntry(
+                        id = "ai_${System.nanoTime()}",
+                        isUser = false,
+                        text = output.aiReply
+                    )
+                    val nextIndependent = if (isIndependent) {
+                        latest.independentHistory + MessageEntity(
+                            conversationId = 0L,
+                            role = MessageRole.ASSISTANT,
+                            content = output.aiReply
+                        )
+                    } else {
+                        latest.independentHistory
+                    }
+                    _activeCallState.value = latest.copy(
+                        conversationId = output.resolvedConversationId ?: latest.conversationId,
+                        isThinking = false,
+                        transcript = latest.transcript + aiEntry,
+                        independentHistory = nextIndependent,
+                        latestAiSpeechText = output.aiReply,
+                        latestAiSpeechId = System.currentTimeMillis(),
+                        errorMessage = null
+                    )
+                },
+                onFailure = { error ->
+                    _activeCallState.value = latest.copy(
+                        isThinking = false,
+                        errorMessage = error.message ?: "No se pudo obtener respuesta en la llamada."
+                    )
+                }
+            )
+        }
+    }
+
+    fun reportCallFeedback(message: String) {
+        _activeCallState.value?.let { current ->
+            _activeCallState.value = current.copy(errorMessage = message)
+        }
+    }
+
+    fun clearCallFeedback() {
+        _activeCallState.value?.let { current ->
+            _activeCallState.value = current.copy(errorMessage = null)
+        }
+    }
+
+    fun endCall() {
+        _activeCallState.value = null
+    }
+
+    // --- Calendar & Relationship Indicator ---
+    fun selectCalendarPersona(personaId: String?) {
+        _selectedCalendarPersonaId.value = personaId
+        _calendarFeedback.value = null
+    }
+
+    fun clearCalendarFeedback() {
+        _calendarFeedback.value = null
+    }
+
+    fun updateRelationshipStage(personaId: String, stage: String) {
+        viewModelScope.launch {
+            repository.updateRelationshipStage(personaId, stage)
+        }
+    }
+
+    fun resetRelationshipStats(personaId: String) {
+        viewModelScope.launch {
+            repository.resetRelationshipStats(personaId)
+            val refreshed = repository.getProfileOrDefault(personaId)
+            _activeCallState.value?.let { call ->
+                if (call.profile.id == personaId) {
+                    _activeCallState.value = call.copy(profile = refreshed)
+                }
+            }
+        }
+    }
+
+    fun saveCalendarEvent(
+        existingId: Long?,
+        personaId: String,
+        dateKey: String,
+        title: String,
+        description: String,
+        moodTag: String,
+        includeAiComment: Boolean
+    ) {
+        viewModelScope.launch {
+            if (includeAiComment) {
+                _isGeneratingCalendarMemory.value = true
+            }
+            try {
+                repository.saveCalendarEvent(
+                    existingId = existingId,
+                    personaId = personaId,
+                    dateKey = dateKey,
+                    title = title,
+                    description = description,
+                    authorType = CalendarEventAuthor.SHARED,
+                    moodTag = moodTag,
+                    includeAiComment = includeAiComment
+                )
+            } finally {
+                _isGeneratingCalendarMemory.value = false
+            }
+        }
+    }
+
+    fun deleteCalendarEvent(eventId: Long) {
+        viewModelScope.launch {
+            repository.deleteCalendarEvent(eventId)
+        }
+    }
+
+    fun generateAiCalendarMemory(personaId: String, dateKey: String) {
+        if (!apiConfig.value.isAiReady) {
+            openApiKeySheet()
+            return
+        }
+        if (_isGeneratingCalendarMemory.value) return
+        viewModelScope.launch {
+            _isGeneratingCalendarMemory.value = true
+            _calendarFeedback.value = null
+            try {
+                val res = repository.generateAiCalendarMemory(personaId, dateKey)
+                res.onFailure { err ->
+                    _calendarFeedback.value = err.message ?: "No se pudo guardar el recuerdo."
+                }
+            } finally {
+                _isGeneratingCalendarMemory.value = false
+            }
+        }
+    }
+
+    fun evaluateRelationshipWithAi(personaId: String) {
+        if (!apiConfig.value.isAiReady) {
+            openApiKeySheet()
+            return
+        }
+        if (_isEvaluatingRelationship.value) return
+        viewModelScope.launch {
+            _isEvaluatingRelationship.value = true
+            _calendarFeedback.value = null
+            try {
+                val res = repository.evaluateRelationshipWithAi(personaId)
+                res.onFailure { err ->
+                    _calendarFeedback.value = err.message ?: "No se pudo evaluar la relación."
+                }
+            } finally {
+                _isEvaluatingRelationship.value = false
+            }
+        }
+    }
+
+    fun saveMomentToCalendar(personaId: String, momentText: String) {
+        viewModelScope.launch {
+            repository.saveChatMomentToCalendar(personaId, momentText)
+        }
+    }
+
+    // --- Chat Reminders & App Update Support ---
+    fun dismissAppUpdateNotice() {
+        _appUpdatedNoticeVersion.value = null
+    }
+
+    fun onUserSessionActive() {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val updatedConfig = repository.recordUserActivity(now)
+            ChatReminderManager.syncReminder(
+                context = getApplication(),
+                enabled = updatedConfig.chatReminderEnabled,
+                intervalHours = updatedConfig.chatReminderIntervalHours,
+                lastUserActivityAt = now
+            )
+        }
+    }
+
+    fun setChatReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setChatReminderEnabled(enabled)
+            val now = System.currentTimeMillis()
+            val updatedConfig = repository.recordUserActivity(now)
+            ChatReminderManager.syncReminder(
+                context = getApplication(),
+                enabled = enabled,
+                intervalHours = updatedConfig.chatReminderIntervalHours,
+                lastUserActivityAt = now
+            )
+        }
+    }
+
+    fun setChatReminderIntervalHours(hours: Int) {
+        viewModelScope.launch {
+            repository.setChatReminderIntervalHours(hours)
+            val now = System.currentTimeMillis()
+            val updatedConfig = repository.recordUserActivity(now)
+            ChatReminderManager.syncReminder(
+                context = getApplication(),
+                enabled = updatedConfig.chatReminderEnabled,
+                intervalHours = hours,
+                lastUserActivityAt = now
+            )
+        }
+    }
+
+    suspend fun sendTestReminderNotification(): Boolean =
+        ChatReminderManager.showReminderNotification(getApplication(), isTest = true)
+
+    // --- Offline Gemini Nano Support ---
+    fun refreshNanoSupport() {
+        viewModelScope.launch {
+            _nanoSupportState.value = NanoSupportState.Checking
+            _nanoSupportState.value = localNanoAiService.checkAvailability()
+        }
+    }
+
+    fun downloadNanoModel() {
+        if (_nanoSupportState.value is NanoSupportState.Downloading) return
+        viewModelScope.launch {
+            localNanoAiService.downloadModel().collect { state ->
+                _nanoSupportState.value = state
+            }
+        }
+    }
+
+    fun enableOfflineNanoMode() {
+        viewModelScope.launch {
+            repository.enableOfflineNanoProvider()
+            _showOfflineCompatibilityDialog.value = false
+        }
+    }
+
+    fun setOfflineChatStorageMode(mode: OfflineChatStorageMode) {
+        viewModelScope.launch {
+            repository.setOfflineChatStorageMode(mode)
+            if (mode != OfflineChatStorageMode.DO_NOT_SAVE) {
+                clearAllEphemeralState()
+            }
+        }
+    }
+
+    fun setAppLanguage(language: AppLanguage, onApplied: () -> Unit = {}) {
+        viewModelScope.launch {
+            repository.setAppLanguage(language)
+            onApplied()
+        }
+    }
+
+    fun dismissOfflineCompatibilityDialog() {
+        _showOfflineCompatibilityDialog.value = false
+    }
+
+    // --- Diaries & User Canvas Notebook ---
+    fun clearDiaryFeedback() {
+        _diaryFeedback.value = null
+    }
+
+    fun onDiariesScreenOpened() {
+        viewModelScope.launch {
+            repository.ensureDefaultNotebookPage()
+            repository.ensureDiariesForAllConversedPersonas()
+        }
+    }
+
+    fun createNotebookPage(
+        coverColorId: String,
+        paperStyle: String,
+        onCreated: (Long) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val id = repository.createUserNotebookPage(coverColorId, paperStyle)
+            onCreated(id)
+        }
+    }
+
+    fun saveNotebookPage(page: UserNotebookPageEntity) {
+        viewModelScope.launch {
+            repository.saveUserNotebookPage(page)
+        }
+    }
+
+    fun deleteNotebookPage(pageId: Long) {
+        viewModelScope.launch {
+            repository.deleteUserNotebookPage(pageId)
+        }
+    }
+
+    fun syncDiaryForPersona(personaId: String, forceEdit: Boolean = false) {
+        if (forceEdit && !apiConfig.value.isAiReady) {
+            openApiKeySheet()
+            return
+        }
+        if (_isUpdatingAiDiary.value) return
+        viewModelScope.launch {
+            _isUpdatingAiDiary.value = true
+            _diaryFeedback.value = null
+            try {
+                val res = repository.syncTodayAiDiaryPage(
+                    personaId = personaId,
+                    forceEdit = forceEdit,
+                    isBackgroundAuto = false
+                )
+                res.onFailure { err ->
+                    if (forceEdit) {
+                        _diaryFeedback.value = err.message ?: "No se pudo actualizar el diario."
+                    }
+                }
+            } finally {
+                _isUpdatingAiDiary.value = false
+            }
+        }
+    }
+
+    fun rewriteOriginDiaryForPersona(personaId: String) {
+        if (!apiConfig.value.isAiReady) {
+            openApiKeySheet()
+            return
+        }
+        if (_isUpdatingAiDiary.value) return
+        viewModelScope.launch {
+            _isUpdatingAiDiary.value = true
+            _diaryFeedback.value = null
+            try {
+                val res = repository.ensureOriginDiaryPageForPersona(
+                    personaId = personaId,
+                    forceAiRewrite = true
+                )
+                res.onFailure { err ->
+                    _diaryFeedback.value = err.message ?: "No se pudo reescribir el inicio del diario."
+                }
+            } finally {
+                _isUpdatingAiDiary.value = false
+            }
+        }
+    }
+
+    // --- Visual Novels ---
+    fun openNovelPicker() {
+        _isNovelPickerOpen.value = true
+    }
+
+    fun dismissNovelPicker() {
+        _isNovelPickerOpen.value = false
+    }
+
+    fun startVisualNovel(
+        profile: AiProfileEntity,
+        startFresh: Boolean = false,
+        onCreated: (Long) -> Unit = {}
+    ) {
+        _isNovelPickerOpen.value = false
+        val config = apiConfig.value
+        if (isDoNotSaveOffline(config)) {
+            val existingVirtual = if (!startFresh) {
+                _ephemeralConversations.value.values.firstOrNull {
+                    it.isVisualNovel && it.personaId == profile.id
+                }
+            } else {
+                null
+            }
+            val virtualId = if (existingVirtual != null) {
+                existingVirtual.id
+            } else {
+                val id = nextEphemeralConvId--
+                val now = System.currentTimeMillis()
+                val displayName = profile.displayName()
+                val preview = profile.openingPrompt.trim().ifBlank { "Novela visual interactiva" }
+                val virtualConv = ConversationEntity(
+                    id = id,
+                    title = "Novela · $displayName",
+                    personaId = profile.id,
+                    personaName = displayName,
+                    personaTagline = profile.tagline,
+                    lastMessagePreview = preview.replace('\n', ' '),
+                    updatedAt = now,
+                    createdAt = now,
+                    isOfflineOnly = true,
+                    isVisualNovel = true
+                )
+                _ephemeralConversations.value = _ephemeralConversations.value + (id to virtualConv)
+                id
+            }
+            _selectedConversationId.value = virtualId
+            _targetScrollMessageId.value = null
+            onCreated(virtualId)
+            val hasMessages = _ephemeralMessages.value[virtualId].orEmpty()
+                .any { it.role == MessageRole.ASSISTANT }
+            if (!hasMessages && config.isAiReady) {
+                launchEphemeralVisualNovelOpening(virtualId, profile.id)
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            val isOfflineOnly = config.isOfflineNano &&
+                config.offlineChatStorageMode == OfflineChatStorageMode.SEPARATE_OFFLINE
+            val existing = if (!startFresh) {
+                repository.getExistingVisualNovelForPersona(profile.id, isOfflineOnly)
+            } else {
+                null
+            }
+            val convId = existing?.id
+                ?: repository.createVisualNovelConversation(profile, isOfflineOnly = isOfflineOnly)
+            _selectedConversationId.value = convId
+            _targetScrollMessageId.value = null
+            onCreated(convId)
+            val msgs = repository.getMessagesOnce(convId)
+            if (msgs.none { it.role == MessageRole.ASSISTANT } && apiConfig.value.isAiReady) {
+                launchVisualNovelOpening(convId)
+            }
+        }
+    }
+
+    fun triggerVisualNovelOpening(conversationId: Long) {
+        if (!apiConfig.value.isAiReady) {
+            _pendingNovelOpeningConvId.value = conversationId
+            openApiKeySheet()
+            return
+        }
+        launchVisualNovelOpening(conversationId)
+    }
+
+    private fun launchVisualNovelOpening(conversationId: Long) {
+        if (_sendingConversationIds.value.contains(conversationId)) return
+        if (conversationId < 0L || isDoNotSaveOffline()) {
+            val conv = _ephemeralConversations.value[conversationId]
+                ?: conversations.value.firstOrNull { it.id == conversationId }
+                ?: return
+            launchEphemeralVisualNovelOpening(conversationId, conv.personaId)
+            return
+        }
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            try {
+                repository.generateVisualNovelOpening(conversationId)
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+            }
+        }
+    }
+
+    private fun launchEphemeralVisualNovelOpening(conversationId: Long, personaId: String) {
+        if (_sendingConversationIds.value.contains(conversationId)) return
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            try {
+                val res = repository.generateEphemeralVisualNovelBeat(
+                    personaId = personaId,
+                    history = emptyList(),
+                    isOpeningScene = true,
+                    chosenOptionText = null
+                )
+                res.fold(
+                    onSuccess = { (beat, choicesJson, modelUsed) ->
+                        val now = System.currentTimeMillis()
+                        val msg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ASSISTANT,
+                            content = beat.narration,
+                            timestamp = now,
+                            modelUsed = modelUsed,
+                            senderPersonaId = personaId,
+                            choicesJson = choicesJson,
+                            sceneMood = beat.mood,
+                            sceneLocation = beat.location
+                        )
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to listOf(msg))
+                        _ephemeralConversations.value[conversationId]?.let { conv ->
+                            _ephemeralConversations.value = _ephemeralConversations.value + (
+                                conversationId to conv.copy(
+                                    lastMessagePreview = beat.narration.replace('\n', ' '),
+                                    updatedAt = now
+                                )
+                                )
+                        }
+                    },
+                    onFailure = { err ->
+                        val errMsg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ERROR,
+                            content = err.message ?: "No se pudo iniciar la novela.",
+                            timestamp = System.currentTimeMillis()
+                        )
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to listOf(errMsg))
+                    }
+                )
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+            }
+        }
+    }
+
+    fun selectVisualNovelChoice(conversationId: Long, choiceText: String) {
+        val clean = choiceText.trim()
+        if (clean.isBlank()) return
+        onUserSessionActive()
+        if (!apiConfig.value.isAiReady) {
+            _pendingNovelChoice.value = conversationId to clean
+            openApiKeySheet()
+            return
+        }
+        launchVisualNovelChoice(conversationId, clean)
+    }
+
+    private fun launchVisualNovelChoice(conversationId: Long, choiceText: String) {
+        if (_sendingConversationIds.value.contains(conversationId)) return
+        if (conversationId < 0L || isDoNotSaveOffline()) {
+            launchEphemeralVisualNovelChoice(conversationId, choiceText)
+            return
+        }
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            try {
+                repository.selectVisualNovelChoice(conversationId, choiceText)
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+            }
+        }
+    }
+
+    private fun launchEphemeralVisualNovelChoice(conversationId: Long, choiceText: String) {
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            try {
+                val conv = _ephemeralConversations.value[conversationId]
+                    ?: repository.getConversationOnce(conversationId)
+                    ?: return@launch
+                val now = System.currentTimeMillis()
+                val userMsg = MessageEntity(
+                    id = nextEphemeralMsgId--,
+                    conversationId = conversationId,
+                    role = MessageRole.USER,
+                    content = choiceText,
+                    timestamp = now
+                )
+                val currentEph = _ephemeralMessages.value[conversationId].orEmpty()
+                    .filter { it.role != MessageRole.ERROR } + userMsg
+                _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to currentEph)
+
+                val roomHistory = if (conversationId > 0L) {
+                    repository.getMessagesOnce(conversationId)
+                        .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+                } else {
+                    emptyList()
+                }
+                val res = repository.generateEphemeralVisualNovelBeat(
+                    personaId = conv.personaId,
+                    history = roomHistory + currentEph,
+                    isOpeningScene = false,
+                    chosenOptionText = choiceText
+                )
+                res.fold(
+                    onSuccess = { (beat, choicesJson, modelUsed) ->
+                        val replyTime = System.currentTimeMillis()
+                        val aiMsg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ASSISTANT,
+                            content = beat.narration,
+                            timestamp = replyTime,
+                            modelUsed = modelUsed,
+                            senderPersonaId = conv.personaId,
+                            choicesJson = choicesJson,
+                            sceneMood = beat.mood,
+                            sceneLocation = beat.location
+                        )
+                        val latestEph = _ephemeralMessages.value[conversationId].orEmpty() + aiMsg
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to latestEph)
+                        if (conversationId < 0L) {
+                            _ephemeralConversations.value[conversationId]?.let { c ->
+                                _ephemeralConversations.value = _ephemeralConversations.value + (
+                                    conversationId to c.copy(
+                                        lastMessagePreview = beat.narration.replace('\n', ' '),
+                                        updatedAt = replyTime
+                                    )
+                                    )
+                            }
+                        }
+                    },
+                    onFailure = { err ->
+                        val errMsg = MessageEntity(
+                            id = nextEphemeralMsgId--,
+                            conversationId = conversationId,
+                            role = MessageRole.ERROR,
+                            content = err.message ?: "No se pudo continuar la escena.",
+                            timestamp = System.currentTimeMillis()
+                        )
+                        val latestEph = _ephemeralMessages.value[conversationId].orEmpty() + errMsg
+                        _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to latestEph)
+                    }
+                )
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+            }
+        }
+    }
+
+    fun retryVisualNovelTurn(conversationId: Long) {
+        if (!apiConfig.value.isAiReady) {
+            _pendingNovelOpeningConvId.value = conversationId
+            openApiKeySheet()
+            return
+        }
+        if (_sendingConversationIds.value.contains(conversationId)) return
+        if (conversationId < 0L || isDoNotSaveOffline()) {
+            val conv = _ephemeralConversations.value[conversationId]
+                ?: conversations.value.firstOrNull { it.id == conversationId }
+                ?: return
+            val existing = _ephemeralMessages.value[conversationId].orEmpty()
+            val cleaned = if (existing.lastOrNull()?.role == MessageRole.ERROR) {
+                existing.dropLast(1)
+            } else {
+                existing
+            }
+            _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to cleaned)
+            val lastUser = cleaned.lastOrNull { it.role == MessageRole.USER }
+            if (lastUser == null && cleaned.none { it.role == MessageRole.ASSISTANT }) {
+                launchEphemeralVisualNovelOpening(conversationId, conv.personaId)
+            } else {
+                viewModelScope.launch {
+                    _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+                    try {
+                        val roomHistory = if (conversationId > 0L) {
+                            repository.getMessagesOnce(conversationId)
+                                .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
+                        } else {
+                            emptyList()
+                        }
+                        val res = repository.generateEphemeralVisualNovelBeat(
+                            personaId = conv.personaId,
+                            history = roomHistory + cleaned,
+                            isOpeningScene = lastUser == null,
+                            chosenOptionText = lastUser?.content
+                        )
+                        res.fold(
+                            onSuccess = { (beat, choicesJson, modelUsed) ->
+                                val aiMsg = MessageEntity(
+                                    id = nextEphemeralMsgId--,
+                                    conversationId = conversationId,
+                                    role = MessageRole.ASSISTANT,
+                                    content = beat.narration,
+                                    timestamp = System.currentTimeMillis(),
+                                    modelUsed = modelUsed,
+                                    senderPersonaId = conv.personaId,
+                                    choicesJson = choicesJson,
+                                    sceneMood = beat.mood,
+                                    sceneLocation = beat.location
+                                )
+                                _ephemeralMessages.value = _ephemeralMessages.value + (
+                                    conversationId to (_ephemeralMessages.value[conversationId].orEmpty() + aiMsg)
+                                    )
+                            },
+                            onFailure = { err ->
+                                val errMsg = MessageEntity(
+                                    id = nextEphemeralMsgId--,
+                                    conversationId = conversationId,
+                                    role = MessageRole.ERROR,
+                                    content = err.message ?: "No se pudo generar la escena.",
+                                    timestamp = System.currentTimeMillis()
+                                )
+                                _ephemeralMessages.value = _ephemeralMessages.value + (
+                                    conversationId to (_ephemeralMessages.value[conversationId].orEmpty() + errMsg)
+                                    )
+                            }
+                        )
+                    } finally {
+                        _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+                    }
+                }
+            }
+            return
+        }
+        viewModelScope.launch {
+            _sendingConversationIds.value = _sendingConversationIds.value + conversationId
+            try {
+                repository.retryVisualNovelTurn(conversationId)
+            } finally {
+                _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+            }
+        }
+    }
+
+    fun restartVisualNovel(conversationId: Long) {
+        if (_sendingConversationIds.value.contains(conversationId)) return
+        if (conversationId < 0L || isDoNotSaveOffline()) {
+            _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to emptyList())
+            val conv = _ephemeralConversations.value[conversationId]
+                ?: conversations.value.firstOrNull { it.id == conversationId }
+            if (conv != null && apiConfig.value.isAiReady) {
+                launchEphemeralVisualNovelOpening(conversationId, conv.personaId)
+            }
+            return
+        }
+        viewModelScope.launch {
+            repository.clearConversationMessages(conversationId)
+            if (apiConfig.value.isAiReady) {
+                launchVisualNovelOpening(conversationId)
+            }
+        }
+    }
+
+    // --- Virtual Home (Casa Virtual) ---
+    val allVirtualHomeCompanions: StateFlow<List<VirtualHomeCompanionEntity>> =
+        repository.allVirtualHomeCompanionsFlow.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    private val _isVirtualHomePickerOpen = MutableStateFlow(false)
+    val isVirtualHomePickerOpen: StateFlow<Boolean> = _isVirtualHomePickerOpen.asStateFlow()
+
+    private val _activeVirtualHomeProfile = MutableStateFlow<AiProfileEntity?>(null)
+    val activeVirtualHomeProfile: StateFlow<AiProfileEntity?> = _activeVirtualHomeProfile.asStateFlow()
+
+    private val _activeVirtualHomeCompanion = MutableStateFlow<VirtualHomeCompanionEntity?>(null)
+    val activeVirtualHomeCompanion: StateFlow<VirtualHomeCompanionEntity?> = _activeVirtualHomeCompanion.asStateFlow()
+
+    private val _isVirtualHomeSetupOpen = MutableStateFlow(false)
+    val isVirtualHomeSetupOpen: StateFlow<Boolean> = _isVirtualHomeSetupOpen.asStateFlow()
+
+    private val _pendingBabyArrivalCompanion = MutableStateFlow<VirtualHomeCompanionEntity?>(null)
+    val pendingBabyArrivalCompanion: StateFlow<VirtualHomeCompanionEntity?> = _pendingBabyArrivalCompanion.asStateFlow()
+
+    fun openVirtualHomePicker() {
+        _isVirtualHomePickerOpen.value = true
+    }
+
+    fun dismissVirtualHomePicker() {
+        _isVirtualHomePickerOpen.value = false
+    }
+
+    fun selectCompanionForVirtualHome(profile: AiProfileEntity) {
+        _isVirtualHomePickerOpen.value = false
+        viewModelScope.launch {
+            val companion = repository.getVirtualHomeCompanionOnce(profile.id)
+            val userSpriteReady = !apiConfig.value.userSpritePath.isNullOrBlank()
+            val aiSpriteReady = !companion?.aiSpritePath.isNullOrBlank()
+
+            if (!userSpriteReady || !aiSpriteReady) {
+                _activeVirtualHomeProfile.value = profile
+                _activeVirtualHomeCompanion.value = companion
+                _isVirtualHomeSetupOpen.value = true
+            } else {
+                val babyCheck = repository.evaluateVirtualHomeEntryBabyEvent(getApplication(), profile.id)
+                val finalComp = babyCheck?.companion ?: companion
+                if (babyCheck?.justArrived == true) {
+                    _pendingBabyArrivalCompanion.value = finalComp
+                }
+                _activeVirtualHomeProfile.value = profile
+                _activeVirtualHomeCompanion.value = finalComp
+            }
+        }
+    }
+
+    fun dismissVirtualHomeSetup() {
+        _isVirtualHomeSetupOpen.value = false
+        _activeVirtualHomeProfile.value = null
+    }
+
+    fun generateVirtualHomeSprites(
+        userPhotoUri: Uri,
+        aiPhotoUri: Uri,
+        style: VirtualSpriteStyle
+    ) {
+        val profile = _activeVirtualHomeProfile.value ?: return
+        viewModelScope.launch {
+            val userPath = AvatarStorage.copyPickedVirtualHomePhoto(getApplication(), userPhotoUri, "user_photo")
+            val aiPath = AvatarStorage.copyPickedVirtualHomePhoto(getApplication(), aiPhotoUri, "ai_photo")
+            if (userPath != null && aiPath != null) {
+                val res = repository.generateVirtualHomeSprites(
+                    context = getApplication(),
+                    personaId = profile.id,
+                    userPhotoPath = userPath,
+                    aiPhotoPath = aiPath,
+                    style = style
+                )
+                res.onSuccess { comp ->
+                    _isVirtualHomeSetupOpen.value = false
+                    val babyCheck = repository.evaluateVirtualHomeEntryBabyEvent(getApplication(), profile.id)
+                    val finalComp = babyCheck?.companion ?: comp
+                    if (babyCheck?.justArrived == true) {
+                        _pendingBabyArrivalCompanion.value = finalComp
+                    }
+                    _activeVirtualHomeCompanion.value = finalComp
+                }
+            }
+        }
+    }
+
+    fun closeVirtualHomePlayground() {
+        _activeVirtualHomeProfile.value = null
+        _activeVirtualHomeCompanion.value = null
+    }
+
+    fun performVirtualHomeInteraction(actionKey: String, actionLabel: String) {
+        val profile = _activeVirtualHomeProfile.value ?: return
+        viewModelScope.launch {
+            repository.performVirtualHomeInteraction(profile.id, actionKey, actionLabel)
+            val updatedComp = repository.getVirtualHomeCompanionOnce(profile.id)
+            if (updatedComp != null) {
+                _activeVirtualHomeCompanion.value = updatedComp
+            }
+        }
+    }
+
+    fun saveVirtualHomePositions(userX: Float, userY: Float, aiX: Float, aiY: Float) {
+        val profile = _activeVirtualHomeProfile.value ?: return
+        viewModelScope.launch {
+            repository.saveVirtualHomePositions(profile.id, userX, userY, aiX, aiY)
+        }
+    }
+
+    fun dismissBabyArrivalDialog() {
+        _pendingBabyArrivalCompanion.value = null
+    }
+
+    fun updateVirtualHomeBabyName(newName: String) {
+        val comp = _pendingBabyArrivalCompanion.value ?: _activeVirtualHomeCompanion.value ?: return
+        viewModelScope.launch {
+            repository.updateVirtualHomeBabyName(comp.personaId, newName)
+            val updated = repository.getVirtualHomeCompanionOnce(comp.personaId)
+            if (updated != null) {
+                _activeVirtualHomeCompanion.value = updated
+            }
+            _pendingBabyArrivalCompanion.value = null
+        }
+    }
+
+    override fun onCleared() {
+        localNanoAiService.close()
+        super.onCleared()
+    }
+}

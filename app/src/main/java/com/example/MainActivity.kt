@@ -1,0 +1,1414 @@
+package com.example
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.example.data.local.AiProfileEntity
+import com.example.data.remote.NanoSupportState
+import com.example.data.repository.DefaultAiProfiles
+import com.example.macro.MacroNotificationHelper
+import com.example.ui.components.AiCustomizationSheet
+import com.example.ui.components.ApiKeySettingsSheet
+import com.example.ui.components.AppTutorialDialog
+import com.example.ui.components.BetaWelcomeDialog
+import com.example.ui.components.CreateGroupSheet
+import com.example.ui.components.MacroPermissionsDialog
+import com.example.ui.components.OfflineCompatibilityDialog
+import com.example.ui.components.PersonaAvatar
+import com.example.ui.components.PreCallModeDialog
+import com.example.ui.components.ThemeCustomizerSheet
+import com.example.ui.components.UserProfileSheet
+import com.example.ui.components.VisualNovelPickerDialog
+import com.example.ui.components.VirtualHomePickerDialog
+import com.example.ui.components.VirtualHomeSetupDialog
+import com.example.ui.components.BabyArrivalDialog
+import com.example.ui.components.VoiceCallScreen
+import com.example.ui.screens.AssistantsScreen
+import com.example.ui.screens.CalendarScreen
+import com.example.ui.screens.ChatScreen
+import com.example.ui.screens.DiariesScreen
+import com.example.ui.screens.ForumScreen
+import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.InboxScreen
+import com.example.ui.screens.UserProfileScreen
+import com.example.ui.screens.VisualNovelScreen
+import com.example.ui.screens.VirtualHomePlaygroundScreen
+import com.example.ui.theme.NexoTheme
+import com.example.ui.theme.NexoThemeTokens
+import com.example.ui.viewmodel.ChatViewModel
+import com.example.util.LocalePreferenceHelper
+
+object Routes {
+    const val HOME = "home"
+    const val CHAT_PATTERN = "chat/{conversationId}"
+    const val DIARIES = "diaries"
+    fun chat(conversationId: Long) = "chat/$conversationId"
+}
+
+enum class HomeTab {
+    CHATS,
+    HISTORY,
+    CALENDAR,
+    ASSISTANTS,
+    FORUM
+}
+
+class MainActivity : ComponentActivity() {
+    private val pendingNotificationConversationId = mutableStateOf<Long?>(null)
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(LocalePreferenceHelper.wrapContext(newBase))
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        pendingNotificationConversationId.value = extractNotificationConversationId(intent)
+        enableEdgeToEdge()
+        setContent {
+            val viewModel: ChatViewModel = viewModel()
+            val apiConfig by viewModel.apiConfig.collectAsStateWithLifecycle()
+            val openConvFromNotif by pendingNotificationConversationId
+
+            NexoTheme(
+                themeMode = apiConfig.themeMode,
+                themePalette = apiConfig.themePalette,
+                bubbleShapeStyle = apiConfig.bubbleShapeStyle,
+                chatBackgroundStyle = apiConfig.chatBackgroundStyle
+            ) {
+                NexoApp(
+                    viewModel = viewModel,
+                    pendingNotificationConversationId = openConvFromNotif,
+                    onNotificationConversationConsumed = {
+                        pendingNotificationConversationId.value = null
+                    },
+                    onRecreateActivity = { recreate() }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractNotificationConversationId(intent)?.let { convId ->
+            pendingNotificationConversationId.value = convId
+        }
+    }
+
+    private fun extractNotificationConversationId(intent: Intent?): Long? {
+        val convId = intent?.getLongExtra(MacroNotificationHelper.EXTRA_OPEN_CONVERSATION_ID, -1L)
+            ?: -1L
+        return convId.takeIf { it > 0L }
+    }
+}
+
+@Composable
+private fun NexoApp(
+    viewModel: ChatViewModel,
+    pendingNotificationConversationId: Long?,
+    onNotificationConversationConsumed: () -> Unit,
+    onRecreateActivity: () -> Unit
+) {
+    val conversations by viewModel.conversations.collectAsStateWithLifecycle()
+    val aiProfiles by viewModel.aiProfiles.collectAsStateWithLifecycle()
+    val selectedConversationId by viewModel.selectedConversationId.collectAsStateWithLifecycle()
+    val activeConversation by viewModel.activeConversation.collectAsStateWithLifecycle()
+    val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+    val activeMessages by viewModel.activeMessages.collectAsStateWithLifecycle()
+    val targetScrollMessageId by viewModel.targetScrollMessageId.collectAsStateWithLifecycle()
+    val sendingIds by viewModel.sendingConversationIds.collectAsStateWithLifecycle()
+    val sendingTargetPersonaByConvId by viewModel.sendingTargetPersonaByConvId.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val historyItems by viewModel.filteredHistory.collectAsStateWithLifecycle()
+    val historySearchQuery by viewModel.historySearchQuery.collectAsStateWithLifecycle()
+    val historyPersonaFilter by viewModel.historyPersonaFilter.collectAsStateWithLifecycle()
+    val apiConfig by viewModel.apiConfig.collectAsStateWithLifecycle()
+    val isConfigLoaded by viewModel.isConfigLoaded.collectAsStateWithLifecycle()
+    val allMacros by viewModel.allMacros.collectAsStateWithLifecycle()
+    val showApiKeySheet by viewModel.showApiKeySheet.collectAsStateWithLifecycle()
+    val showThemeSheet by viewModel.showThemeSheet.collectAsStateWithLifecycle()
+    val showUserProfileSheet by viewModel.showUserProfileSheet.collectAsStateWithLifecycle()
+    val showUserProfileScreen by viewModel.showUserProfileScreen.collectAsStateWithLifecycle()
+    val showMacroPermissionsDialog by viewModel.showMacroPermissionsDialog.collectAsStateWithLifecycle()
+    val connectionTestState by viewModel.connectionTestState.collectAsStateWithLifecycle()
+    val isAiEditorOpen by viewModel.isAiEditorOpen.collectAsStateWithLifecycle()
+    val editingAiProfile by viewModel.editingAiProfile.collectAsStateWithLifecycle()
+    val isGroupEditorOpen by viewModel.isGroupEditorOpen.collectAsStateWithLifecycle()
+    val editingGroupConversation by viewModel.editingGroupConversation.collectAsStateWithLifecycle()
+    val pendingCallTarget by viewModel.pendingCallTarget.collectAsStateWithLifecycle()
+    val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
+    val appUpdatedNoticeVersion by viewModel.appUpdatedNoticeVersion.collectAsStateWithLifecycle()
+    val isOffline by viewModel.isOffline.collectAsStateWithLifecycle()
+    val nanoSupportState by viewModel.nanoSupportState.collectAsStateWithLifecycle()
+    val showOfflineCompatibilityDialog by viewModel.showOfflineCompatibilityDialog.collectAsStateWithLifecycle()
+    val userNotebookPages by viewModel.userNotebookPages.collectAsStateWithLifecycle()
+    val allAiDiaryPages by viewModel.allAiDiaryPages.collectAsStateWithLifecycle()
+    val diaryConversedProfiles by viewModel.diaryConversedProfiles.collectAsStateWithLifecycle()
+    val isUpdatingAiDiary by viewModel.isUpdatingAiDiary.collectAsStateWithLifecycle()
+    val diaryFeedback by viewModel.diaryFeedback.collectAsStateWithLifecycle()
+    val isNovelPickerOpen by viewModel.isNovelPickerOpen.collectAsStateWithLifecycle()
+    val isVirtualHomePickerOpen by viewModel.isVirtualHomePickerOpen.collectAsStateWithLifecycle()
+    val activeVirtualHomeProfile by viewModel.activeVirtualHomeProfile.collectAsStateWithLifecycle()
+    val activeVirtualHomeCompanion by viewModel.activeVirtualHomeCompanion.collectAsStateWithLifecycle()
+    val isVirtualHomeSetupOpen by viewModel.isVirtualHomeSetupOpen.collectAsStateWithLifecycle()
+    val pendingBabyArrivalCompanion by viewModel.pendingBabyArrivalCompanion.collectAsStateWithLifecycle()
+    val allVirtualHomeCompanions by viewModel.allVirtualHomeCompanions.collectAsStateWithLifecycle()
+    val virtualCompanionsMap = remember(allVirtualHomeCompanions) { allVirtualHomeCompanions.associateBy { it.personaId } }
+    val showAppTutorial by viewModel.showAppTutorial.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var returnToSettingsAfterProfile by remember { mutableStateOf(false) }
+    var autoRequestNotifsInPermDialog by remember { mutableStateOf(false) }
+    var currentTab by rememberSaveable { mutableStateOf(HomeTab.CHATS) }
+    var isDiariesOpenInExpanded by rememberSaveable { mutableStateOf(false) }
+    val navController = rememberNavController()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onUserSessionActive()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(
+        isConfigLoaded,
+        apiConfig.betaWelcomeShown,
+        apiConfig.appTutorialShown,
+        apiConfig.macroOnboardingShown,
+        showOfflineCompatibilityDialog
+    ) {
+        if (
+            isConfigLoaded &&
+            apiConfig.betaWelcomeShown &&
+            apiConfig.appTutorialShown &&
+            !apiConfig.macroOnboardingShown &&
+            !showOfflineCompatibilityDialog
+        ) {
+            autoRequestNotifsInPermDialog = true
+            viewModel.openMacroPermissionsDialog()
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val isExpandedLayout = maxWidth >= 840.dp
+
+        LaunchedEffect(pendingNotificationConversationId, isExpandedLayout) {
+            val convId = pendingNotificationConversationId ?: return@LaunchedEffect
+            viewModel.selectConversation(convId)
+            if (!isExpandedLayout) {
+                navController.navigate(Routes.chat(convId)) {
+                    launchSingleTop = true
+                }
+            }
+            onNotificationConversationConsumed()
+        }
+
+        val vhProfile = activeVirtualHomeProfile
+        val vhCompanion = activeVirtualHomeCompanion
+
+        if (vhProfile != null && vhCompanion != null) {
+            VirtualHomePlaygroundScreen(
+                profile = vhProfile,
+                companion = vhCompanion,
+                userSpritePath = apiConfig.userSpritePath,
+                userName = apiConfig.userName,
+                userDnaJson = apiConfig.userSpriteDnaJson,
+                onBackClick = viewModel::closeVirtualHomePlayground,
+                onInteract = viewModel::performVirtualHomeInteraction,
+                onMoveUser = { x, y -> viewModel.saveVirtualHomePositions(x, y, vhCompanion.aiPosX, vhCompanion.aiPosY) },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (isExpandedLayout) {
+            val extended = NexoThemeTokens.colors
+            Row(modifier = Modifier.fillMaxSize()) {
+                HomeScaffold(
+                    currentTab = currentTab,
+                    onTabSelected = { currentTab = it },
+                    viewModel = viewModel,
+                    conversations = conversations,
+                    aiProfiles = aiProfiles,
+                    selectedConversationId = selectedConversationId,
+                    sendingConversationIds = sendingIds,
+                    sendingTargetPersonaByConvId = sendingTargetPersonaByConvId,
+                    searchQuery = searchQuery,
+                    historyItems = historyItems,
+                    historySearchQuery = historySearchQuery,
+                    historyPersonaFilter = historyPersonaFilter,
+                    apiConfig = apiConfig,
+                    isOffline = isOffline,
+                    nanoSupportState = nanoSupportState,
+                    onOpenConversation = { convId, msgId ->
+                        isDiariesOpenInExpanded = false
+                        viewModel.selectConversation(convId, msgId)
+                    },
+                    onStartNewChat = { profile ->
+                        isDiariesOpenInExpanded = false
+                        viewModel.startNewConversation(profile)
+                    },
+                    onCreateGroupClick = viewModel::openGroupCreator,
+                    onOpenNovelsClick = viewModel::openNovelPicker,
+                    onOpenVirtualHomeClick = viewModel::openVirtualHomePicker,
+                    onOpenUserProfile = {
+                        returnToSettingsAfterProfile = false
+                        viewModel.openUserProfileScreen()
+                    },
+                    isDiariesSelected = isDiariesOpenInExpanded,
+                    diariesSubtitle = if (diaryConversedProfiles.isNotEmpty()) {
+                        stringResource(
+                            R.string.diaries_chat_preview_active,
+                            userNotebookPages.size,
+                            diaryConversedProfiles.size
+                        )
+                    } else {
+                        ""
+                    },
+                    onOpenDiaries = {
+                        viewModel.selectConversation(null)
+                        isDiariesOpenInExpanded = true
+                    },
+                    modifier = Modifier
+                        .width(380.dp)
+                        .fillMaxHeight()
+                )
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(extended.subtleBorder)
+                )
+
+                if (isDiariesOpenInExpanded) {
+                    DiariesScreen(
+                        notebookPages = userNotebookPages,
+                        conversedProfiles = diaryConversedProfiles,
+                        allAiDiaryPages = allAiDiaryPages,
+                        isUpdatingAiDiary = isUpdatingAiDiary,
+                        diaryFeedback = diaryFeedback,
+                        showBackButton = false,
+                        onBackClick = { isDiariesOpenInExpanded = false },
+                        onOpened = viewModel::onDiariesScreenOpened,
+                        onCreateNotebookPage = { cover, paper ->
+                            viewModel.createNotebookPage(cover, paper)
+                        },
+                        onSaveNotebookPage = viewModel::saveNotebookPage,
+                        onDeleteNotebookPage = viewModel::deleteNotebookPage,
+                        onSelectAiPersona = { pid ->
+                            viewModel.syncDiaryForPersona(pid, forceEdit = false)
+                        },
+                        onRefreshTodayAiDiary = { pid ->
+                            viewModel.syncDiaryForPersona(pid, forceEdit = true)
+                        },
+                        onRewriteOriginAiDiary = viewModel::rewriteOriginDiaryForPersona,
+                        onClearDiaryFeedback = viewModel::clearDiaryFeedback,
+                        onGoToChatsToStart = {
+                            isDiariesOpenInExpanded = false
+                            val first = aiProfiles.firstOrNull() ?: DefaultAiProfiles.defaults.first()
+                            viewModel.startNewConversation(first)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                } else if (selectedConversationId != null) {
+                    if (activeConversation?.isVisualNovel == true) {
+                        VisualNovelScreen(
+                            conversation = activeConversation,
+                            activeProfile = activeProfile,
+                            messages = activeMessages,
+                            isGenerating = sendingIds.contains(selectedConversationId),
+                            apiConfig = apiConfig,
+                            showBackButton = false,
+                            onBackClick = { viewModel.selectConversation(null) },
+                            onSelectChoice = { choiceText ->
+                                selectedConversationId?.let { id ->
+                                    viewModel.selectVisualNovelChoice(id, choiceText)
+                                }
+                            },
+                            onTriggerOpening = {
+                                selectedConversationId?.let { id ->
+                                    viewModel.triggerVisualNovelOpening(id)
+                                }
+                            },
+                            onRetryTurn = {
+                                selectedConversationId?.let { id ->
+                                    viewModel.retryVisualNovelTurn(id)
+                                }
+                            },
+                            onRestartNovel = {
+                                selectedConversationId?.let { id ->
+                                    viewModel.restartVisualNovel(id)
+                                }
+                            },
+                            onRewindToMessage = { msgId ->
+                                selectedConversationId?.let { convId ->
+                                    viewModel.rewindConversationToMessage(convId, msgId)
+                                }
+                            },
+                            onCustomizeAiClick = {
+                                val profileToEdit = activeProfile ?: aiProfiles.firstOrNull {
+                                    it.id == activeConversation?.personaId
+                                }
+                                viewModel.openAiEditor(profileToEdit)
+                            },
+                            onOpenUserProfile = {
+                                returnToSettingsAfterProfile = false
+                                viewModel.openUserProfileScreen()
+                            },
+                            onOpenApiSettings = viewModel::openApiKeySheet,
+                            onOpenThemeCustomizer = viewModel::openThemeSheet,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+                    } else {
+                        ChatScreen(
+                            conversation = activeConversation,
+                            activeProfile = activeProfile,
+                            allProfiles = aiProfiles,
+                            messages = activeMessages,
+                            targetScrollMessageId = targetScrollMessageId,
+                            isSending = sendingIds.contains(selectedConversationId),
+                            typingPersonaId = selectedConversationId?.let { sendingTargetPersonaByConvId[it] },
+                            apiConfig = apiConfig,
+                            showBackButton = false,
+                            onBackClick = { viewModel.selectConversation(null) },
+                            onTargetMessageConsumed = viewModel::clearTargetScrollMessage,
+                            onSendMessage = { text, imagePath ->
+                                selectedConversationId?.let { id ->
+                                    viewModel.sendMessage(id, text, imagePath)
+                                }
+                            },
+                            onPickChatImage = viewModel::importPickedChatImage,
+                            onTriggerGroupAiTurn = { targetProfileId ->
+                                selectedConversationId?.let { id ->
+                                    viewModel.triggerGroupAiTurn(id, targetProfileId)
+                                }
+                            },
+                            onRetryLastTurn = {
+                                selectedConversationId?.let { id ->
+                                    viewModel.retryLastTurn(id)
+                                }
+                            },
+                            onEditMessage = { msgId, newText ->
+                                selectedConversationId?.let { convId ->
+                                    viewModel.editMessage(msgId, convId, newText)
+                                }
+                            },
+                            onRewindToMessage = { msgId ->
+                                selectedConversationId?.let { convId ->
+                                    viewModel.rewindConversationToMessage(convId, msgId)
+                                }
+                            },
+                            onDeleteMessage = { msgId ->
+                                selectedConversationId?.let { convId ->
+                                    viewModel.deleteSingleMessage(msgId, convId)
+                                }
+                            },
+                            onClearChat = {
+                                selectedConversationId?.let { id ->
+                                    viewModel.clearConversation(id)
+                                }
+                            },
+                            onCallClick = {
+                                val targetProfile = activeProfile ?: aiProfiles.firstOrNull {
+                                    it.id == activeConversation?.personaId
+                                } ?: DefaultAiProfiles.defaults.first()
+                                viewModel.requestCall(targetProfile, selectedConversationId)
+                            },
+                            onSaveMomentToCalendar = { momentText ->
+                                val personaId = activeConversation?.personaId ?: activeProfile?.id
+                                if (!personaId.isNullOrBlank()) {
+                                    viewModel.saveMomentToCalendar(personaId, momentText)
+                                }
+                            },
+                            onResetRelationshipStats = viewModel::resetRelationshipStats,
+                            onCustomizeAiClick = {
+                                val profileToEdit = activeProfile ?: aiProfiles.firstOrNull {
+                                    it.id == activeConversation?.personaId
+                                }
+                                viewModel.openAiEditor(profileToEdit)
+                            },
+                            onEditGroupClick = {
+                                activeConversation?.let { viewModel.openGroupEditor(it) }
+                            },
+                            onOpenThemeCustomizer = viewModel::openThemeSheet,
+                            onOpenApiSettings = viewModel::openApiKeySheet,
+                            onChangeOfflineStorageMode = viewModel::setOfflineChatStorageMode,
+                            onDiscardEphemeralChat = {
+                                selectedConversationId?.let { id ->
+                                    viewModel.discardEphemeralSession(id)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        )
+                    }
+                } else {
+                    ExpandedDetailPlaceholder(
+                        defaultProfile = aiProfiles.firstOrNull()
+                            ?: DefaultAiProfiles.defaults.first(),
+                        onStartChat = {
+                            val first = aiProfiles.firstOrNull() ?: DefaultAiProfiles.defaults.first()
+                            viewModel.startNewConversation(first)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                }
+            }
+        } else {
+            NavHost(
+                navController = navController,
+                startDestination = Routes.HOME,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                composable(
+                    route = Routes.HOME,
+                    exitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Left,
+                            tween(240)
+                        )
+                    },
+                    popEnterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Right,
+                            tween(240)
+                        )
+                    }
+                ) {
+                    HomeScaffold(
+                        currentTab = currentTab,
+                        onTabSelected = { currentTab = it },
+                        viewModel = viewModel,
+                        conversations = conversations,
+                        aiProfiles = aiProfiles,
+                        selectedConversationId = selectedConversationId,
+                        sendingConversationIds = sendingIds,
+                        sendingTargetPersonaByConvId = sendingTargetPersonaByConvId,
+                        searchQuery = searchQuery,
+                        historyItems = historyItems,
+                        historySearchQuery = historySearchQuery,
+                        historyPersonaFilter = historyPersonaFilter,
+                        apiConfig = apiConfig,
+                        isOffline = isOffline,
+                        nanoSupportState = nanoSupportState,
+                        onOpenConversation = { convId, msgId ->
+                            viewModel.selectConversation(convId, msgId)
+                            navController.navigate(Routes.chat(convId))
+                        },
+                        onStartNewChat = { profile ->
+                            viewModel.startNewConversation(profile) { newId ->
+                                navController.navigate(Routes.chat(newId))
+                            }
+                        },
+                        onCreateGroupClick = viewModel::openGroupCreator,
+                        onOpenNovelsClick = viewModel::openNovelPicker,
+                        onOpenVirtualHomeClick = viewModel::openVirtualHomePicker,
+                        onOpenUserProfile = {
+                            returnToSettingsAfterProfile = false
+                            viewModel.openUserProfileScreen()
+                        },
+                        isDiariesSelected = false,
+                        diariesSubtitle = if (diaryConversedProfiles.isNotEmpty()) {
+                            stringResource(
+                                R.string.diaries_chat_preview_active,
+                                userNotebookPages.size,
+                                diaryConversedProfiles.size
+                            )
+                        } else {
+                            ""
+                        },
+                        onOpenDiaries = {
+                            navController.navigate(Routes.DIARIES) {
+                                launchSingleTop = true
+                            }
+                        }
+                    )
+                }
+
+                composable(
+                    route = Routes.CHAT_PATTERN,
+                    arguments = listOf(navArgument("conversationId") { type = NavType.LongType }),
+                    enterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Left,
+                            tween(240)
+                        )
+                    },
+                    popExitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Right,
+                            tween(240)
+                        )
+                    }
+                ) { backStackEntry ->
+                    val conversationId = backStackEntry.arguments?.getLong("conversationId") ?: 0L
+                    LaunchedEffect(conversationId) {
+                        if (selectedConversationId != conversationId) {
+                            viewModel.selectConversation(conversationId)
+                        }
+                    }
+
+                    if (activeConversation?.isVisualNovel == true) {
+                        VisualNovelScreen(
+                            conversation = activeConversation,
+                            activeProfile = activeProfile,
+                            messages = activeMessages,
+                            isGenerating = sendingIds.contains(conversationId),
+                            apiConfig = apiConfig,
+                            showBackButton = true,
+                            onBackClick = { navController.popBackStack() },
+                            onSelectChoice = { choiceText ->
+                                viewModel.selectVisualNovelChoice(conversationId, choiceText)
+                            },
+                            onTriggerOpening = { viewModel.triggerVisualNovelOpening(conversationId) },
+                            onRetryTurn = { viewModel.retryVisualNovelTurn(conversationId) },
+                            onRestartNovel = { viewModel.restartVisualNovel(conversationId) },
+                            onRewindToMessage = { msgId ->
+                                viewModel.rewindConversationToMessage(conversationId, msgId)
+                            },
+                            onCustomizeAiClick = {
+                                val profileToEdit = activeProfile ?: aiProfiles.firstOrNull {
+                                    it.id == activeConversation?.personaId
+                                }
+                                viewModel.openAiEditor(profileToEdit)
+                            },
+                            onOpenUserProfile = {
+                                returnToSettingsAfterProfile = false
+                                viewModel.openUserProfileScreen()
+                            },
+                            onOpenApiSettings = viewModel::openApiKeySheet,
+                            onOpenThemeCustomizer = viewModel::openThemeSheet
+                        )
+                    } else {
+                        ChatScreen(
+                            conversation = activeConversation,
+                            activeProfile = activeProfile,
+                            allProfiles = aiProfiles,
+                            messages = activeMessages,
+                            targetScrollMessageId = targetScrollMessageId,
+                            isSending = sendingIds.contains(conversationId),
+                            typingPersonaId = sendingTargetPersonaByConvId[conversationId],
+                            apiConfig = apiConfig,
+                            showBackButton = true,
+                            onBackClick = { navController.popBackStack() },
+                            onTargetMessageConsumed = viewModel::clearTargetScrollMessage,
+                            onSendMessage = { text, imagePath ->
+                                viewModel.sendMessage(conversationId, text, imagePath)
+                            },
+                            onPickChatImage = viewModel::importPickedChatImage,
+                            onTriggerGroupAiTurn = { targetProfileId ->
+                                viewModel.triggerGroupAiTurn(conversationId, targetProfileId)
+                            },
+                            onRetryLastTurn = { viewModel.retryLastTurn(conversationId) },
+                            onEditMessage = { msgId, newText ->
+                                viewModel.editMessage(msgId, conversationId, newText)
+                            },
+                            onRewindToMessage = { msgId ->
+                                viewModel.rewindConversationToMessage(conversationId, msgId)
+                            },
+                            onDeleteMessage = { msgId ->
+                                viewModel.deleteSingleMessage(msgId, conversationId)
+                            },
+                            onClearChat = { viewModel.clearConversation(conversationId) },
+                            onCallClick = {
+                                val targetProfile = activeProfile ?: aiProfiles.firstOrNull {
+                                    it.id == activeConversation?.personaId
+                                } ?: DefaultAiProfiles.defaults.first()
+                                viewModel.requestCall(targetProfile, conversationId)
+                            },
+                            onSaveMomentToCalendar = { momentText ->
+                                val personaId = activeConversation?.personaId ?: activeProfile?.id
+                                if (!personaId.isNullOrBlank()) {
+                                    viewModel.saveMomentToCalendar(personaId, momentText)
+                                }
+                            },
+                            onResetRelationshipStats = viewModel::resetRelationshipStats,
+                            onCustomizeAiClick = {
+                                val profileToEdit = activeProfile ?: aiProfiles.firstOrNull {
+                                    it.id == activeConversation?.personaId
+                                }
+                                viewModel.openAiEditor(profileToEdit)
+                            },
+                            onEditGroupClick = {
+                                activeConversation?.let { viewModel.openGroupEditor(it) }
+                            },
+                            onOpenThemeCustomizer = viewModel::openThemeSheet,
+                            onOpenApiSettings = viewModel::openApiKeySheet,
+                            onChangeOfflineStorageMode = viewModel::setOfflineChatStorageMode,
+                            onDiscardEphemeralChat = {
+                                viewModel.discardEphemeralSession(conversationId)
+                            }
+                        )
+                    }
+                }
+
+                composable(
+                    route = Routes.DIARIES,
+                    enterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Left,
+                            tween(240)
+                        )
+                    },
+                    popExitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Right,
+                            tween(240)
+                        )
+                    }
+                ) {
+                    DiariesScreen(
+                        notebookPages = userNotebookPages,
+                        conversedProfiles = diaryConversedProfiles,
+                        allAiDiaryPages = allAiDiaryPages,
+                        isUpdatingAiDiary = isUpdatingAiDiary,
+                        diaryFeedback = diaryFeedback,
+                        showBackButton = true,
+                        onBackClick = { navController.popBackStack() },
+                        onOpened = viewModel::onDiariesScreenOpened,
+                        onCreateNotebookPage = { cover, paper ->
+                            viewModel.createNotebookPage(cover, paper)
+                        },
+                        onSaveNotebookPage = viewModel::saveNotebookPage,
+                        onDeleteNotebookPage = viewModel::deleteNotebookPage,
+                        onSelectAiPersona = { pid ->
+                            viewModel.syncDiaryForPersona(pid, forceEdit = false)
+                        },
+                        onRefreshTodayAiDiary = { pid ->
+                            viewModel.syncDiaryForPersona(pid, forceEdit = true)
+                        },
+                        onRewriteOriginAiDiary = viewModel::rewriteOriginDiaryForPersona,
+                        onClearDiaryFeedback = viewModel::clearDiaryFeedback,
+                        onGoToChatsToStart = {
+                            val first = aiProfiles.firstOrNull() ?: DefaultAiProfiles.defaults.first()
+                            viewModel.startNewConversation(first) { newId ->
+                                navController.navigate(Routes.chat(newId)) {
+                                    popUpTo(Routes.HOME)
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        if (showApiKeySheet) {
+            ApiKeySettingsSheet(
+                currentConfig = apiConfig,
+                connectionTestState = connectionTestState,
+                nanoSupportState = nanoSupportState,
+                onDismiss = viewModel::dismissApiKeySheet,
+                onSave = viewModel::saveApiConfig,
+                onClearKey = viewModel::clearApiKey,
+                onTestConnection = viewModel::testConnection,
+                onRefreshNanoSupport = viewModel::refreshNanoSupport,
+                onDownloadNanoModel = viewModel::downloadNanoModel,
+                onOfflineChatStorageModeChange = viewModel::setOfflineChatStorageMode,
+                onAppLanguageChange = { lang ->
+                    viewModel.setAppLanguage(lang) {
+                        onRecreateActivity()
+                    }
+                },
+                onThemeModeChange = viewModel::setThemeMode,
+                onOpenThemeCustomizer = {
+                    viewModel.dismissApiKeySheet()
+                    viewModel.openThemeSheet()
+                },
+                onOpenUserProfile = {
+                    returnToSettingsAfterProfile = true
+                    viewModel.dismissApiKeySheet()
+                    viewModel.openUserProfileScreen()
+                },
+                onOpenMacroPermissions = {
+                    autoRequestNotifsInPermDialog = false
+                    viewModel.openMacroPermissionsDialog()
+                },
+                onChatReminderEnabledChange = viewModel::setChatReminderEnabled,
+                onChatReminderIntervalChange = viewModel::setChatReminderIntervalHours,
+                onSendTestReminder = viewModel::sendTestReminderNotification,
+                onOpenTutorial = {
+                    viewModel.dismissApiKeySheet()
+                    viewModel.openAppTutorial()
+                }
+            )
+        }
+
+        if (showUserProfileScreen) {
+            UserProfileScreen(
+                currentConfig = apiConfig,
+                onOpenEditProfile = { viewModel.openUserProfileSheet() },
+                onBackClick = {
+                    viewModel.dismissUserProfileScreen()
+                    if (returnToSettingsAfterProfile) {
+                        returnToSettingsAfterProfile = false
+                        viewModel.openApiKeySheet()
+                    }
+                }
+            )
+        }
+
+        if (showUserProfileSheet) {
+            UserProfileSheet(
+                currentConfig = apiConfig,
+                onDismiss = { viewModel.dismissUserProfileSheet() },
+                onPickPhoto = viewModel::importPickedAvatar,
+                onSave = { name, avatarPath, bannerPath, aboutForAi ->
+                    viewModel.saveUserProfile(name, avatarPath, bannerPath, aboutForAi)
+                }
+            )
+        }
+
+        if (showThemeSheet) {
+            ThemeCustomizerSheet(
+                apiConfig = apiConfig,
+                onDismiss = viewModel::dismissThemeSheet,
+                onThemeModeChange = viewModel::setThemeMode,
+                onPaletteChange = viewModel::setThemePalette,
+                onBubbleStyleChange = viewModel::setBubbleShapeStyle,
+                onChatBackgroundStyleChange = viewModel::setChatBackgroundStyle
+            )
+        }
+
+        if (isAiEditorOpen) {
+            val macrosForEditingProfile = remember(allMacros, editingAiProfile?.id) {
+                val targetId = editingAiProfile?.id
+                if (targetId == null) emptyList()
+                else allMacros.filter { it.personaId == targetId }
+            }
+            AiCustomizationSheet(
+                initialProfile = editingAiProfile,
+                macrosForProfile = macrosForEditingProfile,
+                onDismiss = viewModel::dismissAiEditor,
+                onPickPhoto = viewModel::importPickedAvatar,
+                onSophisticateOpening = viewModel::sophisticateOpeningIntro,
+                onSaveMacro = viewModel::saveMacro,
+                onToggleMacro = viewModel::setMacroEnabled,
+                onDeleteMacro = viewModel::deleteMacro,
+                onTestMacro = viewModel::testMacroTrigger,
+                onRequestMacroPermissions = {
+                    autoRequestNotifsInPermDialog = false
+                    viewModel.openMacroPermissionsDialog()
+                },
+                onSave = { existingId, name, tagline, appearance, personality, behaviors, style, avatarType, avatarPath, openingPrompt, voiceMode, voicePresetId, voicePrompt, pendingMacros ->
+                    viewModel.saveAiProfile(
+                        existingId = existingId,
+                        name = name,
+                        tagline = tagline,
+                        appearance = appearance,
+                        personality = personality,
+                        behaviorInstructions = behaviors,
+                        responseStyle = style,
+                        avatarType = avatarType,
+                        avatarPath = avatarPath,
+                        openingPrompt = openingPrompt,
+                        voiceMode = voiceMode,
+                        voicePresetId = voicePresetId,
+                        voicePrompt = voicePrompt,
+                        pendingMacros = pendingMacros,
+                        startChatIfNew = existingId == null,
+                        onChatCreated = { newConvId ->
+                            if (!isExpandedLayout) {
+                                navController.navigate(Routes.chat(newConvId))
+                            }
+                        }
+                    )
+                },
+                onDeleteProfile = viewModel::deleteCustomAiProfile
+            )
+        }
+
+        if (isConfigLoaded && !apiConfig.betaWelcomeShown) {
+            BetaWelcomeDialog(
+                onDismiss = viewModel::markBetaWelcomeShown
+            )
+        } else if (showAppTutorial || (isConfigLoaded && apiConfig.betaWelcomeShown && !apiConfig.appTutorialShown)) {
+            AppTutorialDialog(
+                onSkip = { viewModel.dismissAppTutorial(markShown = true) },
+                onFinish = { viewModel.dismissAppTutorial(markShown = true) }
+            )
+        } else if (isConfigLoaded && showOfflineCompatibilityDialog) {
+            OfflineCompatibilityDialog(
+                nanoSupportState = nanoSupportState,
+                isAlreadyUsingNano = apiConfig.isOfflineNano,
+                selectedStorageMode = apiConfig.offlineChatStorageMode,
+                onSelectStorageMode = viewModel::setOfflineChatStorageMode,
+                onUseOfflineNano = viewModel::enableOfflineNanoMode,
+                onDismiss = viewModel::dismissOfflineCompatibilityDialog
+            )
+        } else if (showMacroPermissionsDialog) {
+            MacroPermissionsDialog(
+                autoRequestNotificationsOnShow = autoRequestNotifsInPermDialog,
+                onDismiss = {
+                    autoRequestNotifsInPermDialog = false
+                    viewModel.dismissMacroPermissionsDialog(markOnboardingShown = true)
+                },
+                onPermissionsUpdated = {
+                    viewModel.syncMacroMonitorService()
+                }
+            )
+        }
+
+        if (isNovelPickerOpen) {
+            VisualNovelPickerDialog(
+                aiProfiles = aiProfiles,
+                conversations = conversations,
+                apiConfig = apiConfig,
+                onDismiss = viewModel::dismissNovelPicker,
+                onOpenUserProfile = {
+                    returnToSettingsAfterProfile = false
+                    viewModel.openUserProfileScreen()
+                },
+                onStartNovel = { profile, startFresh ->
+                    isDiariesOpenInExpanded = false
+                    viewModel.startVisualNovel(profile, startFresh) { newConvId ->
+                        if (!isExpandedLayout) {
+                            navController.navigate(Routes.chat(newConvId))
+                        }
+                    }
+                }
+            )
+        }
+
+        if (isVirtualHomePickerOpen) {
+            VirtualHomePickerDialog(
+                aiProfiles = aiProfiles,
+                companionsMap = virtualCompanionsMap,
+                onDismiss = viewModel::dismissVirtualHomePicker,
+                onSelectCompanion = viewModel::selectCompanionForVirtualHome
+            )
+        }
+
+        if (isVirtualHomeSetupOpen && activeVirtualHomeProfile != null) {
+            VirtualHomeSetupDialog(
+                profile = activeVirtualHomeProfile!!,
+                onDismiss = viewModel::dismissVirtualHomeSetup,
+                onGenerateSprites = { uUri, aUri, style ->
+                    viewModel.generateVirtualHomeSprites(uUri, aUri, style)
+                }
+            )
+        }
+
+        pendingBabyArrivalCompanion?.let { comp ->
+            val babyProfile = aiProfiles.firstOrNull { it.id == comp.personaId } ?: aiProfiles.firstOrNull()
+            BabyArrivalDialog(
+                babyName = comp.babyName,
+                aiName = babyProfile?.displayName() ?: "IA",
+                traitsSummary = comp.babyTraitsSummary,
+                onSaveName = viewModel::updateVirtualHomeBabyName,
+                onDismiss = viewModel::dismissBabyArrivalDialog
+            )
+        }
+
+        if (isGroupEditorOpen) {
+            CreateGroupSheet(
+                aiProfiles = aiProfiles,
+                initialGroup = editingGroupConversation,
+                onDismiss = viewModel::dismissGroupEditor,
+                onConfirm = { title, participants ->
+                    val existing = editingGroupConversation
+                    if (existing != null) {
+                        viewModel.updateGroupConversation(existing.id, title, participants)
+                    } else {
+                        viewModel.createGroupConversation(title, participants) { newConvId ->
+                            if (!isExpandedLayout) {
+                                navController.navigate(Routes.chat(newConvId))
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        pendingCallTarget?.let { target ->
+            PreCallModeDialog(
+                profile = target.profile,
+                onSelectMode = { mode -> viewModel.confirmPreCallMode(mode) },
+                onDismiss = viewModel::dismissPreCallDialog
+            )
+        }
+
+        activeCallState?.let { callState ->
+            VoiceCallScreen(
+                callState = callState,
+                onSendTurn = viewModel::sendCallTurn,
+                onReportFeedback = viewModel::reportCallFeedback,
+                onClearFeedback = viewModel::clearCallFeedback,
+                onEndCall = {
+                    val finishedConvId = callState.conversationId
+                    val wasIntegrated = callState.mode == com.example.ui.viewmodel.CallIntegrationMode.INTEGRATED
+                    viewModel.endCall()
+                    if (wasIntegrated && finishedConvId != null) {
+                        viewModel.selectConversation(finishedConvId)
+                        if (!isExpandedLayout && navController.currentDestination?.route == Routes.HOME) {
+                            navController.navigate(Routes.chat(finishedConvId)) {
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = !appUpdatedNoticeVersion.isNullOrBlank(),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) {
+            val extended = NexoThemeTokens.colors
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, extended.onlineDot.copy(alpha = 0.45f)),
+                shadowElevation = 6.dp,
+                modifier = Modifier.testTag("app_updated_banner")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = extended.onlineDot
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(
+                                R.string.update_banner_title,
+                                appUpdatedNoticeVersion.orEmpty()
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.update_banner_body),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = viewModel::dismissAppUpdateNotice,
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.cancel),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeScaffold(
+    currentTab: HomeTab,
+    onTabSelected: (HomeTab) -> Unit,
+    viewModel: ChatViewModel,
+    conversations: List<com.example.data.local.ConversationEntity>,
+    aiProfiles: List<AiProfileEntity>,
+    selectedConversationId: Long?,
+    sendingConversationIds: Set<Long>,
+    sendingTargetPersonaByConvId: Map<Long, String>,
+    searchQuery: String,
+    historyItems: List<com.example.data.local.HistoryMessageItem>,
+    historySearchQuery: String,
+    historyPersonaFilter: String?,
+    apiConfig: com.example.data.preferences.ApiConfig,
+    isOffline: Boolean,
+    nanoSupportState: NanoSupportState,
+    onOpenConversation: (conversationId: Long, highlightMessageId: Long?) -> Unit,
+    onStartNewChat: (AiProfileEntity) -> Unit,
+    onCreateGroupClick: () -> Unit,
+    onOpenNovelsClick: () -> Unit,
+    onOpenVirtualHomeClick: () -> Unit,
+    onOpenUserProfile: () -> Unit,
+    isDiariesSelected: Boolean = false,
+    diariesSubtitle: String = "",
+    onOpenDiaries: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val extended = NexoThemeTokens.colors
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            Column {
+                Box(
+                    modifier = Modifier
+                        .height(1.dp)
+                        .background(extended.subtleBorder.copy(alpha = 0.65f))
+                )
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    tonalElevation = 0.dp
+                ) {
+                    NavigationBarItem(
+                        selected = currentTab == HomeTab.CHATS,
+                        onClick = { onTabSelected(HomeTab.CHATS) },
+                        icon = {
+                            Icon(
+                                imageVector = if (currentTab == HomeTab.CHATS) {
+                                    Icons.Rounded.ChatBubble
+                                } else {
+                                    Icons.Outlined.ChatBubbleOutline
+                                },
+                                contentDescription = stringResource(R.string.inbox_title)
+                            )
+                        },
+                        label = { Text(stringResource(R.string.inbox_title)) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        modifier = Modifier.testTag("nav_tab_chats")
+                    )
+
+                    NavigationBarItem(
+                        selected = currentTab == HomeTab.HISTORY,
+                        onClick = { onTabSelected(HomeTab.HISTORY) },
+                        icon = {
+                            Icon(
+                                imageVector = if (currentTab == HomeTab.HISTORY) {
+                                    Icons.Rounded.History
+                                } else {
+                                    Icons.Outlined.History
+                                },
+                                contentDescription = stringResource(R.string.history_title)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.history_title),
+                                maxLines = 2,
+                                textAlign = TextAlign.Center,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        modifier = Modifier.testTag("nav_tab_history")
+                    )
+
+                    NavigationBarItem(
+                        selected = currentTab == HomeTab.CALENDAR,
+                        onClick = { onTabSelected(HomeTab.CALENDAR) },
+                        icon = {
+                            Icon(
+                                imageVector = if (currentTab == HomeTab.CALENDAR) {
+                                    Icons.Rounded.CalendarMonth
+                                } else {
+                                    Icons.Outlined.CalendarMonth
+                                },
+                                contentDescription = stringResource(R.string.calendar_title)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.calendar_title),
+                                maxLines = 1
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        modifier = Modifier.testTag("nav_tab_calendar")
+                    )
+
+                    NavigationBarItem(
+                        selected = currentTab == HomeTab.ASSISTANTS,
+                        onClick = { onTabSelected(HomeTab.ASSISTANTS) },
+                        icon = {
+                            Icon(
+                                imageVector = if (currentTab == HomeTab.ASSISTANTS) {
+                                    Icons.Rounded.AutoAwesome
+                                } else {
+                                    Icons.Outlined.AutoAwesome
+                                },
+                                contentDescription = stringResource(R.string.assistants_title)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.assistants_title),
+                                maxLines = 1
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        modifier = Modifier.testTag("nav_tab_assistants")
+                    )
+
+                    NavigationBarItem(
+                        selected = currentTab == HomeTab.FORUM,
+                        onClick = { onTabSelected(HomeTab.FORUM) },
+                        icon = {
+                            Icon(
+                                imageVector = if (currentTab == HomeTab.FORUM) {
+                                    Icons.Rounded.Person
+                                } else {
+                                    Icons.Outlined.Person
+                                },
+                                contentDescription = stringResource(R.string.forum_title)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.forum_title),
+                                maxLines = 1
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        modifier = Modifier.testTag("nav_tab_forum")
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = innerPadding.calculateBottomPadding())
+        ) {
+            when (currentTab) {
+                HomeTab.CHATS -> {
+                    InboxScreen(
+                        conversations = conversations,
+                        aiProfiles = aiProfiles,
+                        selectedConversationId = selectedConversationId,
+                        sendingConversationIds = sendingConversationIds,
+                        sendingTargetPersonaByConvId = sendingTargetPersonaByConvId,
+                        searchQuery = searchQuery,
+                        apiConfig = apiConfig,
+                        isOffline = isOffline,
+                        nanoSupportState = nanoSupportState,
+                        onSearchQueryChange = viewModel::updateSearchQuery,
+                        onConversationClick = { convId -> onOpenConversation(convId, null) },
+                        onNewChatClick = onStartNewChat,
+                        onCreateGroupClick = onCreateGroupClick,
+                        onOpenNovelsClick = onOpenNovelsClick,
+                        onOpenVirtualHomeClick = onOpenVirtualHomeClick,
+                        onCustomizeProfileClick = { profile -> viewModel.openAiEditor(profile) },
+                        onDeleteConversation = viewModel::deleteConversation,
+                        onOpenApiSettings = viewModel::openApiKeySheet,
+                        onOpenThemeCustomizer = viewModel::openThemeSheet,
+                        onOpenUserProfile = onOpenUserProfile,
+                        onUseOfflineNano = viewModel::enableOfflineNanoMode,
+                        onSaveAiNicknames = viewModel::saveAiNicknames,
+                        isDiariesSelected = isDiariesSelected,
+                        diariesSubtitle = diariesSubtitle,
+                        onOpenDiaries = onOpenDiaries
+                    )
+                }
+                HomeTab.HISTORY -> {
+                    HistoryScreen(
+                        historyItems = historyItems,
+                        aiProfiles = aiProfiles,
+                        searchQuery = historySearchQuery,
+                        personaFilter = historyPersonaFilter,
+                        onSearchQueryChange = viewModel::updateHistorySearchQuery,
+                        onPersonaFilterChange = viewModel::setHistoryPersonaFilter,
+                        onOpenMessageInChat = { convId, msgId ->
+                            onOpenConversation(convId, msgId)
+                        },
+                        onDeleteMessage = viewModel::deleteSingleMessage
+                    )
+                }
+                HomeTab.CALENDAR -> {
+                    val allCalendarEvents by viewModel.allCalendarEvents.collectAsStateWithLifecycle()
+                    val selectedCalendarPersonaId by viewModel.selectedCalendarPersonaId.collectAsStateWithLifecycle()
+                    val isGeneratingCalendarMemory by viewModel.isGeneratingCalendarMemory.collectAsStateWithLifecycle()
+                    val isEvaluatingRelationship by viewModel.isEvaluatingRelationship.collectAsStateWithLifecycle()
+                    val calendarFeedback by viewModel.calendarFeedback.collectAsStateWithLifecycle()
+
+                    CalendarScreen(
+                        profiles = aiProfiles,
+                        allEvents = allCalendarEvents,
+                        selectedPersonaId = selectedCalendarPersonaId,
+                        apiConfig = apiConfig,
+                        isGeneratingMemory = isGeneratingCalendarMemory,
+                        isEvaluatingRelationship = isEvaluatingRelationship,
+                        feedbackMessage = calendarFeedback,
+                        onSelectPersona = viewModel::selectCalendarPersona,
+                        onSaveEvent = viewModel::saveCalendarEvent,
+                        onDeleteEvent = viewModel::deleteCalendarEvent,
+                        onGenerateAiMemory = viewModel::generateAiCalendarMemory,
+                        onUpdateRelationshipStage = viewModel::updateRelationshipStage,
+                        onEvaluateRelationshipWithAi = viewModel::evaluateRelationshipWithAi,
+                        onClearFeedback = viewModel::clearCalendarFeedback
+                    )
+                }
+                HomeTab.ASSISTANTS -> {
+                    val existingChatPersonaIds = remember(conversations) {
+                        conversations.filter { !it.isGroup }.map { it.personaId }.toSet()
+                    }
+                    AssistantsScreen(
+                        profiles = aiProfiles,
+                        existingChatPersonaIds = existingChatPersonaIds,
+                        onCreateNewAi = { viewModel.openAiEditor(null) },
+                        onCreateGroup = onCreateGroupClick,
+                        onEditProfile = { profile -> viewModel.openAiEditor(profile) },
+                        onStartChatWithProfile = onStartNewChat,
+                        onCallProfile = { profile -> viewModel.requestCall(profile, null) }
+                    )
+                }
+                HomeTab.FORUM -> {
+                    ForumScreen(currentConfig = apiConfig)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandedDetailPlaceholder(
+    defaultProfile: AiProfileEntity,
+    onStartChat: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.background)
+            .padding(32.dp)
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            PersonaAvatar(profile = defaultProfile, size = 72.dp, showOnlineDot = true)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.empty_inbox_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = stringResource(R.string.empty_inbox_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = onStartChat,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary
+                ),
+                modifier = Modifier.height(48.dp)
+            ) {
+                Icon(imageVector = Icons.Rounded.Add, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(stringResource(R.string.start_first_chat))
+            }
+        }
+    }
+}

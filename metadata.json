@@ -1,0 +1,6 @@
+{
+  "name": "YumeChat",
+  "description": "Chat minimalista de roleplay con IA estilo Messenger para crear personajes, escenas e historias usando tu propia API key.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

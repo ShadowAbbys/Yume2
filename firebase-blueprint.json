@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "AiProfile": {
+      "title": "AiProfile",
+      "description": "AI character profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "tagline": { "type": "string" },
+        "personality": { "type": "string" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "name"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Chat conversation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "title": { "type": "string" },
+        "personaId": { "type": "string" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id", "title"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Chat message",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "conversationId": { "type": "integer" },
+        "role": { "type": "string" },
+        "content": { "type": "string" },
+        "timestamp": { "type": "integer" }
+      },
+      "required": ["id", "conversationId", "content"]
+    },
+    "NotebookPage": {
+      "title": "NotebookPage",
+      "description": "User notebook page",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["id"]
+    },
+    "UserConfig": {
+      "title": "UserConfig",
+      "description": "User profile and preferences",
+      "type": "object",
+      "properties": {
+        "userName": { "type": "string" },
+        "userAvatarPath": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}/ai_profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/AiProfile" },
+      "description": "User AI profiles collection"
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User conversations collection"
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Conversation messages subcollection"
+    },
+    "/users/{userId}/notebook_pages/{pageId}": {
+      "schema": { "$ref": "#/entities/NotebookPage" },
+      "description": "User notebook pages collection"
+    },
+    "/users/{userId}/preferences/config": {
+      "schema": { "$ref": "#/entities/UserConfig" },
+      "description": "User preferences and profile document"
+    }
+  }
+}
