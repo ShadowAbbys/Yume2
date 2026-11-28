@@ -419,6 +419,7 @@ fun RelationshipStatsSheet(
 
             // Stat 3: Avance de la relación (0% -> 100% -> 200% unlocked at 500 Cariño)
             RelationshipProgressCard(
+                personaName = activeProfile.displayName(),
                 snapshot = snapshot,
                 trackColor = extended.searchPillBg,
                 borderColor = extended.subtleBorder
@@ -601,6 +602,7 @@ private fun NumericStatCard(
 
 @Composable
 private fun RelationshipProgressCard(
+    personaName: String,
     snapshot: RelationshipStatsSnapshot,
     trackColor: Color,
     borderColor: Color
@@ -788,6 +790,60 @@ private fun RelationshipProgressCard(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         }
                     )
+                }
+            }
+
+            if (snapshot.hasReachedEternalDevotion || snapshot.hasSurpassed100) {
+                val is200 = snapshot.hasReachedEternalDevotion
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (is200) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (is200) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(if (is200) "stats_milestone_200_card" else "stats_milestone_100_plus_card")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (is200) Icons.Rounded.Favorite else Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (is200) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(
+                                    if (is200) R.string.stats_milestone_200_title else R.string.stats_milestone_100_plus_title
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (is200) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (is200) R.string.stats_milestone_200_desc else R.string.stats_milestone_100_plus_desc,
+                                    personaName
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                 }
             }
 

@@ -59,6 +59,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastRewind
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Key
@@ -67,9 +68,8 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import com.example.data.preferences.ChatBackgroundStyle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -117,15 +117,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import androidx.compose.material.icons.rounded.NotificationsActive
 import com.example.R
+import com.example.data.local.AiMacroEntity
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.ConversationEntity
+import com.example.data.local.MacroCategory
 import com.example.data.local.MessageEntity
 import com.example.data.local.MessageRole
+import com.example.data.local.RelationshipStatsLogic
 import com.example.data.preferences.ApiConfig
 import com.example.data.preferences.OfflineChatStorageMode
+import com.example.ui.components.ChatThemeBackgroundLayer
 import com.example.ui.components.DraggableRelationshipStatsFab
 import com.example.ui.components.FormattedMessageText
+import com.example.ui.components.GlobalMacroPickerDialog
 import com.example.ui.components.GroupAvatar
 import com.example.ui.components.OfflineStorageModeDialog
 import com.example.ui.components.PersonaAvatar
@@ -167,8 +173,18 @@ fun ChatScreen(
     onEditGroupClick: () -> Unit,
     onOpenThemeCustomizer: () -> Unit,
     onOpenApiSettings: () -> Unit,
+    onOpenAiConsole: () -> Unit = {},
+    allMacros: List<AiMacroEntity> = emptyList(),
+    macroCategories: List<String> = MacroCategory.defaults,
+    onToggleGlobalMacroLink: (Long, String, Boolean) -> Unit = { _, _, _ -> },
+    onCloneGlobalMacroToPersona: (Long, String) -> Unit = { _, _ -> },
+    onTestMacro: suspend (AiMacroEntity, String?) -> Result<String> = { _, _ ->
+        Result.failure(IllegalStateException("Not configured"))
+    },
+    onOpenGlobalMacrosManager: () -> Unit = {},
     onChangeOfflineStorageMode: (OfflineChatStorageMode) -> Unit = {},
     onDiscardEphemeralChat: () -> Unit = {},
+    onDeleteChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extended = NexoThemeTokens.colors
@@ -185,7 +201,10 @@ fun ChatScreen(
     var inChatQuery by rememberSaveable(conversation?.id) { mutableStateOf("") }
     var menuExpanded by remember { mutableStateOf(false) }
     var showStatsSheet by remember { mutableStateOf(false) }
+    var showMacroPickerDialog by remember { mutableStateOf(false) }
     var showOfflineStorageDialog by remember { mutableStateOf(false) }
+    var showClearChatConfirm by remember { mutableStateOf(false) }
+    var showDeleteChatConfirm by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -474,6 +493,17 @@ fun ChatScreen(
                                 modifier = Modifier.testTag("chat_menu_stats_item")
                             )
                             DropdownMenuItem(
+                                text = { Text(stringResource(R.string.chat_menu_macros_item)) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showMacroPickerDialog = true
+                                },
+                                modifier = Modifier.testTag("chat_menu_macros_item")
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.customize_theme)) },
                                 leadingIcon = {
                                     Icon(Icons.Rounded.Palette, contentDescription = null)
@@ -518,10 +548,21 @@ fun ChatScreen(
                                     },
                                     onClick = {
                                         menuExpanded = false
-                                        onClearChat()
+                                        showClearChatConfirm = true
                                     }
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.ai_console_menu_item)) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Terminal, contentDescription = null)
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenAiConsole()
+                                },
+                                modifier = Modifier.testTag("chat_menu_ai_console")
+                            )
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.settings)) },
                                 leadingIcon = {
@@ -531,6 +572,26 @@ fun ChatScreen(
                                     menuExpanded = false
                                     onOpenApiSettings()
                                 }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.delete_chat),
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    showDeleteChatConfirm = true
+                                },
+                                modifier = Modifier.testTag("chat_menu_delete_chat")
                             )
                         }
                     }
@@ -656,6 +717,65 @@ fun ChatScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                val activeStatsSnapshot = if (!isGroup && conversation?.isVisualNovel != true) {
+                    (activeProfile ?: profilesById[personaId])?.let {
+                        RelationshipStatsLogic.snapshotFromProfile(it)
+                    }
+                } else {
+                    null
+                }
+                if (activeStatsSnapshot != null &&
+                    (activeStatsSnapshot.hasReachedEternalDevotion || activeStatsSnapshot.hasSurpassed100)
+                ) {
+                    val is200 = activeStatsSnapshot.hasReachedEternalDevotion
+                    val bannerColor = if (is200) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                    }
+                    val bannerTint = if (is200) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.secondary
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(bannerColor)
+                            .clickable { showStatsSheet = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag(if (is200) "chat_milestone_200_strip" else "chat_milestone_100_plus_strip")
+                    ) {
+                        Icon(
+                            imageVector = if (is200) Icons.Rounded.Favorite else Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = bannerTint,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (is200) {
+                                stringResource(R.string.chat_milestone_200_banner, aiDisplayName)
+                            } else {
+                                stringResource(
+                                    R.string.chat_milestone_100_plus_banner,
+                                    aiDisplayName,
+                                    activeStatsSnapshot.relationshipProgress
+                                )
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
@@ -884,11 +1004,6 @@ fun ChatScreen(
             }
         }
     ) { innerPadding ->
-        val chatBgColor = when (extended.chatBackgroundStyle) {
-            ChatBackgroundStyle.CLEAN -> MaterialTheme.colorScheme.background
-            ChatBackgroundStyle.TINTED, ChatBackgroundStyle.DOTS -> extended.chatTintBackground
-        }
-        val dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
         val density = LocalDensity.current
         val topInsetPx = with(density) { innerPadding.calculateTopPadding().toPx() }
         val bottomInsetPx = with(density) { innerPadding.calculateBottomPadding().toPx() }
@@ -899,29 +1014,10 @@ fun ChatScreen(
         }
 
         BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(chatBgColor)
-                .drawBehind {
-                    if (extended.chatBackgroundStyle == ChatBackgroundStyle.DOTS) {
-                        val step = 22.dp.toPx()
-                        val radius = 1.4.dp.toPx()
-                        var x = step / 2f
-                        while (x < size.width) {
-                            var y = step / 2f
-                            while (y < size.height) {
-                                drawCircle(
-                                    color = dotColor,
-                                    radius = radius,
-                                    center = Offset(x, y)
-                                )
-                                y += step
-                            }
-                            x += step
-                        }
-                    }
-                }
+            modifier = Modifier.fillMaxSize()
         ) {
+            ChatThemeBackgroundLayer(modifier = Modifier.matchParentSize())
+
             if (displayedMessages.isEmpty() && !isSending) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -1161,6 +1257,26 @@ fun ChatScreen(
         )
     }
 
+    if (showMacroPickerDialog) {
+        val targetPersona = if (isGroup) {
+            groupParticipants.firstOrNull() ?: activeProfile ?: profilesById[personaId]
+        } else {
+            activeProfile ?: profilesById[personaId]
+        }
+        if (targetPersona != null) {
+            GlobalMacroPickerDialog(
+                targetPersona = targetPersona,
+                allMacros = allMacros,
+                categories = macroCategories,
+                onToggleLinkGlobal = onToggleGlobalMacroLink,
+                onCloneToPersona = onCloneGlobalMacroToPersona,
+                onTestMacro = { macro, pid -> onTestMacro(macro, pid) },
+                onOpenGlobalManager = onOpenGlobalMacrosManager,
+                onDismiss = { showMacroPickerDialog = false }
+            )
+        }
+    }
+
     editingMessage?.let { target ->
         AlertDialog(
             onDismissRequest = { editingMessage = null },
@@ -1243,6 +1359,60 @@ fun ChatScreen(
             currentMode = apiConfig.offlineChatStorageMode,
             onSelectMode = onChangeOfflineStorageMode,
             onDismiss = { showOfflineStorageDialog = false }
+        )
+    }
+
+    if (showClearChatConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearChatConfirm = false },
+            title = { Text(stringResource(R.string.clear_chat_confirm_title)) },
+            text = { Text(stringResource(R.string.clear_chat_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearChatConfirm = false
+                        onClearChat()
+                    },
+                    modifier = Modifier.testTag("confirm_clear_chat_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.clear_chat),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearChatConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showDeleteChatConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteChatConfirm = false },
+            title = { Text(stringResource(R.string.delete_chat_confirm_title)) },
+            text = { Text(stringResource(R.string.delete_chat_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteChatConfirm = false
+                        onDeleteChat()
+                    },
+                    modifier = Modifier.testTag("confirm_delete_chat_from_screen_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteChatConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
         )
     }
 
@@ -1338,7 +1508,10 @@ private fun OutgoingMessengerBubble(
                 .clip(shape)
                 .background(
                     Brush.linearGradient(
-                        listOf(extended.bubbleOutgoingStart, extended.bubbleOutgoingEnd)
+                        listOf(
+                            extended.bubbleOutgoingStart.copy(alpha = extended.chatBubbleOpacity),
+                            extended.bubbleOutgoingEnd.copy(alpha = extended.chatBubbleOpacity)
+                        )
                     )
                 )
                 .then(
@@ -1371,9 +1544,13 @@ private fun OutgoingMessengerBubble(
                     )
                 }
                 if (message.content.isNotBlank()) {
+                    val baseBodyStyle = MaterialTheme.typography.bodyLarge
                     Text(
                         text = message.content,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = baseBodyStyle.copy(
+                            fontSize = baseBodyStyle.fontSize * extended.chatTextScale,
+                            lineHeight = baseBodyStyle.lineHeight * extended.chatTextScale
+                        ),
                         color = extended.bubbleOutgoingText
                     )
                 }
@@ -1397,7 +1574,7 @@ private fun OutgoingMessengerBubble(
 }
 
 @Composable
-private fun GroupNextSpeakerBar(
+internal fun GroupNextSpeakerBar(
     participants: List<AiProfileEntity>,
     isSending: Boolean,
     typingPersonaId: String?,
@@ -1578,10 +1755,12 @@ private fun IncomingMessengerBubble(
                 modifier = Modifier
                     .widthIn(max = 320.dp)
                     .clip(shape)
-                    .background(extended.bubbleIncoming)
+                    .background(extended.bubbleIncoming.copy(alpha = extended.chatBubbleOpacity))
                     .then(
                         if (isHighlighted) {
                             Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                        } else if (!extended.chatWallpaperPath.isNullOrBlank() || extended.chatBubbleOpacity < 0.99f) {
+                            Modifier.border(0.75.dp, extended.subtleBorder.copy(alpha = 0.5f), shape)
                         } else {
                             Modifier
                         }

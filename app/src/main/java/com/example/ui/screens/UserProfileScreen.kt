@@ -30,8 +30,10 @@ import com.example.data.preferences.ApiConfig
 import com.example.data.remote.FirestoreSyncManager
 import com.example.data.repository.ForumRepository
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.resolveComposeImageModel
 import com.example.ui.theme.NexoThemeTokens
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -43,13 +45,21 @@ fun UserProfileScreen(
     currentConfig: ApiConfig,
     targetUserId: String? = null,
     onOpenEditProfile: () -> Unit,
+    onOpenFriendChat: ((UserProfileModel) -> Unit)? = null,
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val forumRepository = remember { ForumRepository(context) }
-    val myUid = Firebase.auth.currentUser?.uid ?: ""
+    var myUid by remember { mutableStateOf(Firebase.auth.currentUser?.uid ?: "") }
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            myUid = auth.currentUser?.uid ?: ""
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
     val profileUid = targetUserId?.ifBlank { myUid } ?: myUid
     val isMyProfile = profileUid == myUid
 
@@ -59,46 +69,89 @@ fun UserProfileScreen(
     var selectedPostForDetail by remember { mutableStateOf<ForumPost?>(null) }
     var showStatsDialogTitle by remember { mutableStateOf<String?>(null) }
     var statsDialogList by remember { mutableStateOf<List<String>>(emptyList()) }
+    var resolvedStatsProfiles by remember { mutableStateOf<Map<String, UserProfileModel>>(emptyMap()) }
 
-    LaunchedEffect(profileUid, currentConfig.userName, currentConfig.userAvatarPath, currentConfig.userFullBodyPhotoPath, currentConfig.userAboutForAi) {
+    DisposableEffect(
+        profileUid,
+        currentConfig.userName,
+        currentConfig.userUsername,
+        currentConfig.userAvatarPath,
+        currentConfig.userFullBodyPhotoPath,
+        currentConfig.userAboutForAi
+    ) {
+        if (profileUid.isBlank()) {
+            profileModel = UserProfileModel(
+                userId = "",
+                displayName = if (isMyProfile) currentConfig.userName.ifBlank { "Usuario" } else "Usuario",
+                username = if (isMyProfile) currentConfig.userUsername else "",
+                photoUrl = if (isMyProfile) currentConfig.userAvatarPath else null,
+                bannerPath = if (isMyProfile) currentConfig.userFullBodyPhotoPath else null,
+                aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else ""
+            )
+            return@DisposableEffect onDispose {}
+        }
         val db = FirestoreSyncManager.getFirestore(context)
-        try {
-            val doc = db.collection("profiles").document(profileUid).get().await()
-            if (doc.exists()) {
+        val listener = db.collection("profiles").document(profileUid)
+            .addSnapshotListener { doc, error ->
+                if (error != null || doc == null || !doc.exists()) {
+                    profileModel = UserProfileModel(
+                        userId = profileUid,
+                        displayName = if (isMyProfile) currentConfig.userName.ifBlank { "Usuario" } else "Usuario",
+                        username = if (isMyProfile) currentConfig.userUsername else "",
+                        photoUrl = if (isMyProfile) currentConfig.userAvatarPath else null,
+                        bannerPath = if (isMyProfile) currentConfig.userFullBodyPhotoPath else null,
+                        aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else ""
+                    )
+                    return@addSnapshotListener
+                }
                 val data = doc.data
                 val followers = (data?.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                 val following = (data?.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
-                val bannerFromDoc = data?.get("bannerPath") as? String
+                val docPhoto = (data?.get("photoUrl") as? String)?.ifBlank { null }
+                val bannerFromDoc = (data?.get("bannerPath") as? String)?.ifBlank { null }
+                val docUsername = (data?.get("username") as? String)?.trim().orEmpty()
                 profileModel = UserProfileModel(
                     userId = profileUid,
-                    displayName = data?.get("displayName") as? String ?: if (isMyProfile) currentConfig.userName else "Usuario",
+                    displayName = if (isMyProfile && currentConfig.userName.isNotBlank()) {
+                        currentConfig.userName
+                    } else {
+                        (data?.get("displayName") as? String)?.ifBlank { null } ?: "Usuario"
+                    },
+                    username = if (isMyProfile && currentConfig.userUsername.isNotBlank()) {
+                        currentConfig.userUsername
+                    } else {
+                        docUsername
+                    },
                     email = data?.get("email") as? String ?: "",
-                    photoUrl = data?.get("photoUrl") as? String ?: if (isMyProfile) currentConfig.userAvatarPath else null,
-                    bannerPath = if (!bannerFromDoc.isNullOrBlank()) bannerFromDoc else if (isMyProfile) currentConfig.userFullBodyPhotoPath else "",
-                    aboutForAi = data?.get("aboutForAi") as? String ?: if (isMyProfile) currentConfig.userAboutForAi else "",
+                    photoUrl = if (isMyProfile && !currentConfig.userAvatarPath.isNullOrBlank()) {
+                        currentConfig.userAvatarPath
+                    } else {
+                        docPhoto
+                    },
+                    bannerPath = if (isMyProfile && !currentConfig.userFullBodyPhotoPath.isNullOrBlank()) {
+                        currentConfig.userFullBodyPhotoPath
+                    } else {
+                        bannerFromDoc ?: ""
+                    },
+                    aboutForAi = if (isMyProfile && currentConfig.userAboutForAi.isNotBlank()) {
+                        currentConfig.userAboutForAi
+                    } else {
+                        data?.get("aboutForAi") as? String ?: ""
+                    },
                     followersCount = followers.size,
                     followingCount = following.size,
                     followersList = followers,
                     followingList = following
                 )
                 isFollowing = followers.contains(myUid)
-            } else {
-                profileModel = UserProfileModel(
-                    userId = profileUid,
-                    displayName = if (isMyProfile) currentConfig.userName.ifBlank { "Usuario" } else "Usuario",
-                    photoUrl = if (isMyProfile) currentConfig.userAvatarPath else null,
-                    bannerPath = if (isMyProfile) currentConfig.userFullBodyPhotoPath else null,
-                    aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else ""
-                )
             }
-        } catch (e: Exception) {
-            profileModel = UserProfileModel(
-                userId = profileUid,
-                displayName = if (isMyProfile) currentConfig.userName.ifBlank { "Usuario" } else "Usuario",
-                photoUrl = if (isMyProfile) currentConfig.userAvatarPath else null,
-                bannerPath = if (isMyProfile) currentConfig.userFullBodyPhotoPath else null,
-                aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else ""
-            )
+        onDispose { listener.remove() }
+    }
+
+    LaunchedEffect(statsDialogList) {
+        if (statsDialogList.isNotEmpty()) {
+            val fetched = FirestoreSyncManager.fetchProfilesByIds(context, statsDialogList)
+            resolvedStatsProfiles = fetched.associateBy { it.userId }
         }
     }
 
@@ -111,10 +164,15 @@ fun UserProfileScreen(
     val model = profileModel ?: UserProfileModel(
         userId = profileUid,
         displayName = if (isMyProfile) currentConfig.userName.ifBlank { "Usuario" } else "Usuario",
+        username = if (isMyProfile) currentConfig.userUsername else "",
         photoUrl = if (isMyProfile) currentConfig.userAvatarPath else null,
         bannerPath = if (isMyProfile) currentConfig.userFullBodyPhotoPath else null,
         aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else ""
     )
+    val isMutualFriend = !isMyProfile &&
+        myUid.isNotBlank() &&
+        model.followersList.contains(myUid) &&
+        model.followingList.contains(myUid)
     val extended = NexoThemeTokens.colors
 
     Scaffold(
@@ -135,9 +193,12 @@ fun UserProfileScreen(
                         .height(230.dp)
                 ) {
                     // Banner Image or Modern Gradient
-                    if (!model.bannerPath.isNullOrBlank()) {
+                    val bannerModel = remember(model.bannerPath) {
+                        resolveComposeImageModel(model.bannerPath)
+                    }
+                    if (bannerModel != null) {
                         AsyncImage(
-                            model = model.bannerPath,
+                            model = bannerModel,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
@@ -195,6 +256,7 @@ fun UserProfileScreen(
                         ) {
                             UserAvatar(
                                 avatarPath = model.photoUrl,
+                                photoUrl = model.photoUrl,
                                 userName = model.displayName,
                                 size = 92.dp
                             )
@@ -233,10 +295,36 @@ fun UserProfileScreen(
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
+                                if (isMutualFriend) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Favorite,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = "Amigos",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            if (model.email.isNotBlank()) {
+                            val handle = model.effectiveHandle()
+                            if (handle.isNotBlank()) {
                                 Text(
-                                    text = "@${model.email.substringBefore("@")}",
+                                    text = "@$handle",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -265,39 +353,59 @@ fun UserProfileScreen(
                                 Text("Modificar perfil", fontWeight = FontWeight.SemiBold)
                             }
                         } else {
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        val res = FirestoreSyncManager.toggleFollowUser(context, profileUid)
-                                        if (res.isSuccess) {
-                                            isFollowing = res.getOrDefault(false)
-                                            profileModel = model.copy(
-                                                followersCount = if (isFollowing) model.followersCount + 1 else maxOf(0, model.followersCount - 1)
-                                            )
-                                            val msg = if (isFollowing) "¡Ahora sigues a ${model.displayName}!" else "Dejaste de seguir"
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            Toast.makeText(context, "Inicia sesión con Google para seguir usuarios", Toast.LENGTH_SHORT).show()
-                                        }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (isMutualFriend && onOpenFriendChat != null) {
+                                    Button(
+                                        onClick = { onOpenFriendChat(model) },
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier
+                                            .height(42.dp)
+                                            .testTag("friend_profile_chat_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChatBubbleOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Chatear", fontWeight = FontWeight.SemiBold)
                                     }
-                                },
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isFollowing) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
-                                    contentColor = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary
-                                ),
-                                modifier = Modifier.height(42.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isFollowing) Icons.Rounded.PersonRemove else Icons.Rounded.PersonAdd,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (isFollowing) "Siguiendo" else "Seguir",
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                }
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            val res = FirestoreSyncManager.toggleFollowUser(context, profileUid)
+                                            if (res.isSuccess) {
+                                                isFollowing = res.getOrDefault(false)
+                                                val msg = if (isFollowing) "¡Ahora sigues a ${model.displayName}!" else "Dejaste de seguir"
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "Inicia sesión con Google para seguir usuarios", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isFollowing) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
+                                        contentColor = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    modifier = Modifier.height(42.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFollowing) Icons.Rounded.PersonRemove else Icons.Rounded.PersonAdd,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isFollowing) "Siguiendo" else "Seguir",
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
@@ -453,14 +561,28 @@ fun UserProfileScreen(
                         ForumPostCard(
                             post = post,
                             currentUserId = myUid,
+                            authorProfile = model,
+                            currentConfig = currentConfig,
+                            useCardContainer = true,
                             onLikeClick = {
-                                scope.launch { forumRepository.toggleLike(post.id) }
+                                scope.launch {
+                                    val res = forumRepository.toggleLike(post.id)
+                                    if (res.isFailure) {
+                                        val msg = res.exceptionOrNull()?.message ?: "Error al dar me gusta"
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             },
                             onCommentClick = { selectedPostForDetail = post },
                             onDeletePost = {
                                 scope.launch {
-                                    forumRepository.deletePost(post.id)
-                                    Toast.makeText(context, "Publicación eliminada", Toast.LENGTH_SHORT).show()
+                                    val res = forumRepository.deletePost(post.id)
+                                    if (res.isSuccess) {
+                                        Toast.makeText(context, "Publicación eliminada", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val msg = res.exceptionOrNull()?.message ?: "No se pudo eliminar la publicación"
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                         )
@@ -470,11 +592,18 @@ fun UserProfileScreen(
         }
     }
 
-    selectedPostForDetail?.let { post ->
+    selectedPostForDetail?.let { selected ->
+        val livePost = userPosts.firstOrNull { it.id == selected.id } ?: selected
         ForumPostDetailSheet(
-            post = post,
+            post = livePost,
             currentUserId = myUid,
+            currentConfig = currentConfig,
+            authorProfiles = mapOf(model.userId to model),
             forumRepository = forumRepository,
+            onOpenProfileAuth = {
+                selectedPostForDetail = null
+                onOpenEditProfile()
+            },
             onDismiss = { selectedPostForDetail = null }
         )
     }
@@ -499,13 +628,23 @@ fun UserProfileScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         statsDialogList.forEach { uid ->
+                            val resolved = resolvedStatsProfiles[uid]
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.AccountCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                UserAvatar(
+                                    avatarPath = resolved?.photoUrl,
+                                    photoUrl = resolved?.photoUrl,
+                                    userName = resolved?.displayName ?: if (uid == myUid) "Tú" else "Usuario",
+                                    size = 32.dp
+                                )
                                 Text(
-                                    text = if (uid == myUid) "Tú" else "Usuario",
+                                    text = when {
+                                        uid == myUid -> "Tú"
+                                        !resolved?.displayName.isNullOrBlank() -> resolved!!.displayName
+                                        else -> "Usuario"
+                                    },
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             }

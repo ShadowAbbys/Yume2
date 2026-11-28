@@ -67,14 +67,14 @@ fun PersonaAvatar(
 ) {
     val extended = NexoThemeTokens.colors
     val surfaceColor = MaterialTheme.colorScheme.background
-    val photoFile = remember(avatarPath) {
-        avatarPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    val resolvedModel = remember(avatarPath) {
+        resolveComposeImageModel(avatarPath)
     }
 
     Box(modifier = modifier.size(size)) {
-        if (photoFile != null) {
+        if (resolvedModel != null) {
             AsyncImage(
-                model = photoFile,
+                model = resolvedModel,
                 contentDescription = stringResource(R.string.ai_avatar_desc),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -239,6 +239,29 @@ fun GroupAvatar(
     }
 }
 
+fun resolveComposeImageModel(source: String?): Any? {
+    val clean = source?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    if (clean.startsWith("data:image", ignoreCase = true)) {
+        val commaIndex = clean.indexOf(',')
+        if (commaIndex in 0 until clean.lastIndex) {
+            val payload = clean.substring(commaIndex + 1)
+            val bytes = runCatching {
+                android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+            }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) return bytes
+        }
+        return null
+    }
+    if (clean.startsWith("http://", ignoreCase = true) ||
+        clean.startsWith("https://", ignoreCase = true) ||
+        clean.startsWith("content://", ignoreCase = true) ||
+        clean.startsWith("file://", ignoreCase = true)
+    ) {
+        return clean
+    }
+    return File(clean).takeIf { it.exists() }
+}
+
 @Composable
 fun UserAvatar(
     avatarPath: String?,
@@ -247,11 +270,8 @@ fun UserAvatar(
     modifier: Modifier = Modifier,
     photoUrl: String? = null
 ) {
-    val photoFile = remember(avatarPath) {
-        avatarPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-    }
-    val remoteUrl = remember(photoUrl) {
-        photoUrl?.trim()?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+    val imageModel = remember(avatarPath, photoUrl) {
+        resolveComposeImageModel(avatarPath) ?: resolveComposeImageModel(photoUrl)
     }
     Box(
         contentAlignment = Alignment.Center,
@@ -267,18 +287,9 @@ fun UserAvatar(
                 )
             )
     ) {
-        if (photoFile != null) {
+        if (imageModel != null) {
             AsyncImage(
-                model = photoFile,
-                contentDescription = stringResource(R.string.profile_avatar_desc),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-            )
-        } else if (remoteUrl != null) {
-            AsyncImage(
-                model = remoteUrl,
+                model = imageModel,
                 contentDescription = stringResource(R.string.profile_avatar_desc),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -288,7 +299,7 @@ fun UserAvatar(
         } else if (userName.isNotBlank()) {
             androidx.compose.material3.Text(
                 text = userName.trim().first().uppercaseChar().toString(),
-                style = MaterialTheme.typography.titleLarge,
+                style = if (size <= 32.dp) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleLarge,
                 color = Color.White
             )
         } else {

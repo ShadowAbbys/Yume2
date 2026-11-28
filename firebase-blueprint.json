@@ -58,6 +58,57 @@
         "userName": { "type": "string" },
         "userAvatarPath": { "type": "string" }
       }
+    },
+    "SharedChatRoom": {
+      "title": "SharedChatRoom",
+      "description": "Direct friend chat or shared group chat with friends and optional AI characters",
+      "type": "object",
+      "properties": {
+        "chatType": { "type": "string", "enum": ["direct", "group"] },
+        "title": { "type": "string" },
+        "memberUids": { "type": "array", "items": { "type": "string" } },
+        "hiddenForUids": { "type": "array", "items": { "type": "string" } },
+        "createdBy": { "type": "string" },
+        "lastMessagePreview": { "type": "string" },
+        "lastSenderName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatType", "memberUids", "createdBy"]
+    },
+    "SharedChatMessage": {
+      "title": "SharedChatMessage",
+      "description": "Message inside a shared friend chat or shared User+AI group",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string" },
+        "senderType": { "type": "string", "enum": ["user", "ai"] },
+        "senderName": { "type": "string" },
+        "senderPersonaId": { "type": "string" },
+        "content": { "type": "string" },
+        "edited": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderUid", "senderType", "content"]
+    },
+    "SocialNotification": {
+      "title": "SocialNotification",
+      "description": "In-app and push notification for forum likes, comments, and new followers",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["like", "comment", "follow"] },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorUsername": { "type": "string" },
+        "actorAvatarUrl": { "type": "string" },
+        "postId": { "type": "string" },
+        "postPreview": { "type": "string" },
+        "commentPreview": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "actorUid", "actorName", "read", "createdAt"]
     }
   },
   "firestore": {
@@ -80,6 +131,18 @@
     "/users/{userId}/preferences/config": {
       "schema": { "$ref": "#/entities/UserConfig" },
       "description": "User preferences and profile document"
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/SocialNotification" },
+      "description": "User social notifications for forum likes, comments, and followers"
+    },
+    "/shared_chats/{chatId}": {
+      "schema": { "$ref": "#/entities/SharedChatRoom" },
+      "description": "Shared direct friend chats and mixed User+AI groups"
+    },
+    "/shared_chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SharedChatMessage" },
+      "description": "Messages in shared direct friend chats and mixed User+AI groups"
     }
   }
 }

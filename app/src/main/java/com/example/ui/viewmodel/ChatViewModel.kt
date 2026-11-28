@@ -12,10 +12,15 @@ import com.example.data.local.CalendarEventAuthor
 import com.example.data.local.CalendarEventEntity
 import com.example.data.local.ConversationEntity
 import com.example.data.local.HistoryMessageItem
+import com.example.data.local.MacroCategory
 import com.example.data.local.MessageEntity
 import com.example.data.local.MessageRole
 import com.example.data.local.NexoDatabase
+import com.example.data.local.SharedChatMessage
+import com.example.data.local.SharedChatRoom
+import com.example.data.local.SocialNotification
 import com.example.data.local.UserNotebookPageEntity
+import com.example.data.local.UserProfileModel
 import com.example.data.local.VirtualHomeCompanionEntity
 import com.example.data.local.VirtualSpriteStyle
 import com.example.data.local.VoiceConfigMode
@@ -26,9 +31,11 @@ import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.AppThemePalette
 import com.example.data.preferences.BubbleShapeStyle
 import com.example.data.preferences.ChatBackgroundStyle
+import com.example.data.preferences.ChatWallpaperScaleMode
 import com.example.data.preferences.OfflineChatStorageMode
 import com.example.data.preferences.ThemeMode
 import com.example.data.remote.AiChatService
+import com.example.data.remote.FirestoreSyncManager
 import com.example.data.remote.LocalNanoAiService
 import com.example.data.remote.NanoSupportState
 import com.example.data.remote.NetworkStatusHelper
@@ -37,6 +44,12 @@ import com.example.data.repository.ChatRepository
 import com.example.data.repository.DefaultAiProfiles
 import com.example.macro.MacroMonitorService
 import com.example.notifications.ChatReminderManager
+import com.example.notifications.SocialNotificationHelper
+import com.example.data.remote.AppVersionPolicy
+import com.example.data.remote.FirebaseRemoteConfigService
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -95,11 +108,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val configStore = ApiConfigStore(application)
     private val localNanoAiService = LocalNanoAiService()
     private val aiChatService = AiChatService(localNanoAiService)
+    private val remoteConfigService = FirebaseRemoteConfigService(application)
     private val repository = ChatRepository(
         chatDao = database.chatDao(),
         configStore = configStore,
-        aiChatService = aiChatService
+        aiChatService = aiChatService,
+        remoteConfigService = remoteConfigService
     )
+
+    private val _firebaseUid = MutableStateFlow(Firebase.auth.currentUser?.uid)
+    val firebaseUid: StateFlow<String?> = _firebaseUid.asStateFlow()
+
+    private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
+        val newUid = auth.currentUser?.uid
+        if (_firebaseUid.value != newUid) {
+            _firebaseUid.value = newUid
+        }
+        if (newUid == null) {
+            _selectedSharedChatId.value = null
+        }
+    }
 
     val allMacros: StateFlow<List<AiMacroEntity>> = repository.allMacrosFlow.stateIn(
         scope = viewModelScope,
@@ -109,6 +137,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _appUpdatedNoticeVersion = MutableStateFlow<String?>(null)
     val appUpdatedNoticeVersion: StateFlow<String?> = _appUpdatedNoticeVersion.asStateFlow()
+
+    private val _isForceUpdateRequired = MutableStateFlow(false)
+    val isForceUpdateRequired: StateFlow<Boolean> = _isForceUpdateRequired.asStateFlow()
+
+    private val _forcedUpdateVersions = MutableStateFlow<Pair<String, String>?>(null)
+    val forcedUpdateVersions: StateFlow<Pair<String, String>?> = _forcedUpdateVersions.asStateFlow()
+
+    private val _forceUpdatePatreonUrl = MutableStateFlow(AppVersionPolicy.DEFAULT_PATREON_URL)
+    val forceUpdatePatreonUrl: StateFlow<String> = _forceUpdatePatreonUrl.asStateFlow()
 
     val isOffline: StateFlow<Boolean> = NetworkStatusHelper.observeIsOffline(application)
         .stateIn(
@@ -127,12 +164,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.ensureDefaultProfiles()
             repository.ensureDefaultNotebookPage()
-            val upgradedVersion = repository.checkAndRecordAppUpdate(
+            val updateResult = repository.checkAppUpdateStatus(
                 versionCode = BuildConfig.VERSION_CODE,
                 versionName = BuildConfig.VERSION_NAME
             )
-            if (!upgradedVersion.isNullOrBlank()) {
-                _appUpdatedNoticeVersion.value = upgradedVersion
+            when (updateResult.status) {
+                ChatRepository.AppUpdateStatus.FORCE_UPDATE_REQUIRED -> {
+                    _isForceUpdateRequired.value = true
+                    _forcedUpdateVersions.value = updateResult.currentVersionName to updateResult.latestVersionName
+                    _forceUpdatePatreonUrl.value = updateResult.patreonUrl
+                }
+                ChatRepository.AppUpdateStatus.NOTICE -> {
+                    _appUpdatedNoticeVersion.value = updateResult.currentVersionName
+                }
+                ChatRepository.AppUpdateStatus.UP_TO_DATE -> {}
             }
             onUserSessionActive()
         }
@@ -180,6 +225,31 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             started = SharingStarted.Eagerly,
             initialValue = ApiConfig()
         )
+
+    val macroCategories: StateFlow<List<String>> = combine(
+        apiConfig,
+        allMacros
+    ) { config, macros ->
+        buildList {
+            addAll(MacroCategory.defaults)
+            config.customMacroCategories.forEach { cat ->
+                val clean = cat.trim()
+                if (clean.isNotBlank() && none { it.equals(clean, ignoreCase = true) }) {
+                    add(clean)
+                }
+            }
+            macros.forEach { macro ->
+                val clean = MacroCategory.normalize(macro.category)
+                if (none { it.equals(clean, ignoreCase = true) }) {
+                    add(clean)
+                }
+            }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = MacroCategory.defaults
+    )
 
     val aiProfiles: StateFlow<List<AiProfileEntity>> = repository.aiProfilesFlow.stateIn(
         scope = viewModelScope,
@@ -421,6 +491,154 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _showAppTutorial = MutableStateFlow(false)
     val showAppTutorial: StateFlow<Boolean> = _showAppTutorial.asStateFlow()
 
+    private val _selectedSharedChatId = MutableStateFlow<String?>(null)
+    val selectedSharedChatId: StateFlow<String?> = _selectedSharedChatId.asStateFlow()
+
+    val mutualFriends: StateFlow<List<UserProfileModel>> = _firebaseUid
+        .flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) flowOf(emptyList())
+            else FirestoreSyncManager.observeMutualFriends(getApplication())
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    private val allSharedChats: StateFlow<List<SharedChatRoom>> = _firebaseUid
+        .flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) flowOf(emptyList())
+            else FirestoreSyncManager.observeSharedChats(getApplication())
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val sharedChats: StateFlow<List<SharedChatRoom>> = combine(
+        allSharedChats,
+        _searchQuery,
+        _firebaseUid
+    ) { rooms, query, uid ->
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) {
+            rooms
+        } else {
+            val myId = uid.orEmpty()
+            rooms.filter { room ->
+                room.displayTitle(myId).contains(trimmed, ignoreCase = true) ||
+                    room.lastMessagePreview.contains(trimmed, ignoreCase = true) ||
+                    room.aiParticipants.any { it.displayName().contains(trimmed, ignoreCase = true) }
+            }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = emptyList()
+    )
+
+    val activeSharedChat: StateFlow<SharedChatRoom?> = combine(
+        allSharedChats,
+        _selectedSharedChatId
+    ) { rooms, chatId ->
+        if (chatId == null) null else rooms.firstOrNull { it.chatId == chatId }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000),
+        initialValue = null
+    )
+
+    val activeSharedMessages: StateFlow<List<SharedChatMessage>> = combine(
+        _firebaseUid,
+        _selectedSharedChatId
+    ) { uid, chatId -> uid to chatId }
+        .flatMapLatest { (uid, chatId) ->
+            if (uid.isNullOrBlank() || chatId.isNullOrBlank()) flowOf(emptyList())
+            else FirestoreSyncManager.observeSharedMessages(getApplication(), chatId)
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    private val _sendingSharedChatIds = MutableStateFlow<Set<String>>(emptySet())
+    val sendingSharedChatIds: StateFlow<Set<String>> = _sendingSharedChatIds.asStateFlow()
+
+    val socialNotifications: StateFlow<List<SocialNotification>> = _firebaseUid
+        .flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) flowOf(emptyList())
+            else FirestoreSyncManager.observeSocialNotifications(getApplication())
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = emptyList()
+        )
+
+    val unreadSocialNotificationsCount: StateFlow<Int> = socialNotifications
+        .map { list -> list.count { !it.read } }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = 0
+        )
+
+    init {
+        Firebase.auth.addAuthStateListener(authStateListener)
+        viewModelScope.launch {
+            var seededUid: String? = null
+            val seenIds = linkedSetOf<String>()
+            var initialSnapshotConsumed = false
+            socialNotifications.collect { list ->
+                val activeUid = _firebaseUid.value
+                if (activeUid.isNullOrBlank()) {
+                    seededUid = null
+                    seenIds.clear()
+                    initialSnapshotConsumed = false
+                    return@collect
+                }
+                if (seededUid != activeUid) {
+                    seededUid = activeUid
+                    seenIds.clear()
+                    seenIds.addAll(list.map { it.id })
+                    initialSnapshotConsumed = true
+                    return@collect
+                }
+                if (!initialSnapshotConsumed) {
+                    seenIds.addAll(list.map { it.id })
+                    initialSnapshotConsumed = true
+                    return@collect
+                }
+                val newUnread = list.filter { !it.read && !seenIds.contains(it.id) }
+                seenIds.addAll(list.map { it.id })
+                newUnread.take(3).forEach { notif ->
+                    SocialNotificationHelper.notifySocialEvent(getApplication(), notif)
+                }
+            }
+        }
+    }
+
+    fun markSocialNotificationRead(notificationId: String) {
+        viewModelScope.launch {
+            FirestoreSyncManager.markSocialNotificationRead(getApplication(), notificationId)
+        }
+    }
+
+    fun markAllSocialNotificationsRead() {
+        val unreadIds = socialNotifications.value.filter { !it.read }.map { it.id }
+        if (unreadIds.isEmpty()) return
+        viewModelScope.launch {
+            FirestoreSyncManager.markAllSocialNotificationsRead(getApplication(), unreadIds)
+        }
+    }
+
+    private val _sendingTargetPersonaBySharedChatId = MutableStateFlow<Map<String, String>>(emptyMap())
+    val sendingTargetPersonaBySharedChatId: StateFlow<Map<String, String>> =
+        _sendingTargetPersonaBySharedChatId.asStateFlow()
+
+    private val _editingSharedGroup = MutableStateFlow<SharedChatRoom?>(null)
+    val editingSharedGroup: StateFlow<SharedChatRoom?> = _editingSharedGroup.asStateFlow()
+
+    private val _pendingSharedGroupTurn = MutableStateFlow<Pair<String, String>?>(null)
+
     private val _pendingMessageToSend = MutableStateFlow<Triple<Long, String, String?>?>(null)
     private val _pendingGroupTurn = MutableStateFlow<Pair<Long, String>?>(null)
     private val _pendingCallAfterApiKey = MutableStateFlow<Pair<PendingCallTarget, CallIntegrationMode>?>(null)
@@ -452,8 +670,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectConversation(conversationId: Long?, highlightMessageId: Long? = null) {
+        if (conversationId != null) {
+            _selectedSharedChatId.value = null
+        }
         _selectedConversationId.value = conversationId
         _targetScrollMessageId.value = highlightMessageId
+    }
+
+    fun selectSharedChat(chatId: String?) {
+        if (chatId != null) {
+            _selectedConversationId.value = null
+            _targetScrollMessageId.value = null
+        }
+        _selectedSharedChatId.value = chatId
     }
 
     fun clearTargetScrollMessage() {
@@ -531,17 +760,193 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openGroupCreator() {
         _editingGroupConversation.value = null
+        _editingSharedGroup.value = null
         _isGroupEditorOpen.value = true
     }
 
     fun openGroupEditor(conversation: ConversationEntity) {
+        _editingSharedGroup.value = null
         _editingGroupConversation.value = conversation
+        _isGroupEditorOpen.value = true
+    }
+
+    fun openSharedGroupEditor(room: SharedChatRoom) {
+        _editingGroupConversation.value = null
+        _editingSharedGroup.value = room
         _isGroupEditorOpen.value = true
     }
 
     fun dismissGroupEditor() {
         _isGroupEditorOpen.value = false
         _editingGroupConversation.value = null
+        _editingSharedGroup.value = null
+    }
+
+    fun openOrCreateFriendChat(
+        friend: UserProfileModel,
+        onOpened: (String) -> Unit = {}
+    ) {
+        val cfg = apiConfig.value
+        val myName = cfg.userName.ifBlank { cfg.accountDisplayName }
+        val myPhoto = cfg.userAvatarPath?.takeIf { it.isNotBlank() }
+            ?: cfg.accountPhotoUrl.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            val result = FirestoreSyncManager.openOrCreateDirectFriendChat(
+                context = getApplication(),
+                friend = friend,
+                myName = myName,
+                myPhotoUrl = myPhoto
+            )
+            result.onSuccess { chatId ->
+                selectSharedChat(chatId)
+                onOpened(chatId)
+            }
+        }
+    }
+
+    fun createMixedGroupConversation(
+        title: String,
+        friends: List<UserProfileModel>,
+        aiParticipants: List<AiProfileEntity>,
+        onRoomCreated: (Long) -> Unit = {},
+        onSharedCreated: (String) -> Unit = {}
+    ) {
+        if (friends.isEmpty()) {
+            createGroupConversation(title, aiParticipants, onRoomCreated)
+            return
+        }
+        val cfg = apiConfig.value
+        val myName = cfg.userName.ifBlank { cfg.accountDisplayName }
+        val myPhoto = cfg.userAvatarPath?.takeIf { it.isNotBlank() }
+            ?: cfg.accountPhotoUrl.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            val result = FirestoreSyncManager.createSharedGroupChat(
+                context = getApplication(),
+                title = title,
+                friends = friends,
+                aiParticipants = aiParticipants,
+                myName = myName,
+                myPhotoUrl = myPhoto
+            )
+            _isGroupEditorOpen.value = false
+            _editingGroupConversation.value = null
+            _editingSharedGroup.value = null
+            result.onSuccess { chatId ->
+                selectSharedChat(chatId)
+                onSharedCreated(chatId)
+            }
+        }
+    }
+
+    fun updateSharedGroupConversation(
+        chatId: String,
+        title: String,
+        friends: List<UserProfileModel>,
+        aiParticipants: List<AiProfileEntity>
+    ) {
+        val cfg = apiConfig.value
+        val myName = cfg.userName.ifBlank { cfg.accountDisplayName }
+        val myPhoto = cfg.userAvatarPath?.takeIf { it.isNotBlank() }
+            ?: cfg.accountPhotoUrl.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            FirestoreSyncManager.updateSharedGroupChat(
+                context = getApplication(),
+                chatId = chatId,
+                title = title,
+                friends = friends,
+                aiParticipants = aiParticipants,
+                myName = myName,
+                myPhotoUrl = myPhoto
+            )
+            _isGroupEditorOpen.value = false
+            _editingSharedGroup.value = null
+        }
+    }
+
+    fun sendSharedMessage(chatId: String, text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isBlank()) return
+        val cfg = apiConfig.value
+        val myName = cfg.userName.ifBlank { cfg.accountDisplayName }
+        val myPhoto = cfg.userAvatarPath?.takeIf { it.isNotBlank() }
+            ?: cfg.accountPhotoUrl.takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            FirestoreSyncManager.sendSharedUserMessage(
+                context = getApplication(),
+                chatId = chatId,
+                content = trimmed,
+                myName = myName,
+                myPhotoUrl = myPhoto
+            )
+        }
+    }
+
+    fun triggerSharedGroupAiTurn(chatId: String, targetProfileId: String) {
+        if (!apiConfig.value.isAiReady) {
+            _pendingSharedGroupTurn.value = chatId to targetProfileId
+            openApiKeySheet()
+            return
+        }
+        launchSharedGroupAiTurn(chatId, targetProfileId)
+    }
+
+    private fun launchSharedGroupAiTurn(chatId: String, targetProfileId: String) {
+        if (_sendingSharedChatIds.value.contains(chatId)) return
+        val room = allSharedChats.value.firstOrNull { it.chatId == chatId } ?: return
+        val localMap = aiProfiles.value.associateBy { it.id }
+        val roomAis = room.aiParticipants.map { localMap[it.id] ?: it.toAiProfileEntity() }
+        val targetProfile = roomAis.firstOrNull { it.id == targetProfileId } ?: return
+        val humanNames = room.members.values.map { it.displayName.ifBlank { "Usuario" } }
+        val history = activeSharedMessages.value
+
+        viewModelScope.launch {
+            _sendingSharedChatIds.value = _sendingSharedChatIds.value + chatId
+            _sendingTargetPersonaBySharedChatId.value =
+                _sendingTargetPersonaBySharedChatId.value + (chatId to targetProfileId)
+            try {
+                val replyResult = repository.generateSharedGroupAiTurn(
+                    roomTitle = room.displayTitle(Firebase.auth.currentUser?.uid.orEmpty()),
+                    targetProfile = targetProfile,
+                    allAiParticipants = roomAis,
+                    humanMemberNames = humanNames,
+                    sharedHistory = history
+                )
+                replyResult.onSuccess { (reply, modelUsed) ->
+                    FirestoreSyncManager.sendSharedAiMessage(
+                        context = getApplication(),
+                        chatId = chatId,
+                        aiProfile = targetProfile,
+                        content = reply,
+                        modelUsed = modelUsed
+                    )
+                }
+            } finally {
+                _sendingSharedChatIds.value = _sendingSharedChatIds.value - chatId
+                _sendingTargetPersonaBySharedChatId.value =
+                    _sendingTargetPersonaBySharedChatId.value - chatId
+            }
+        }
+    }
+
+    fun editSharedMessage(chatId: String, messageId: String, newContent: String) {
+        viewModelScope.launch {
+            FirestoreSyncManager.editSharedMessage(getApplication(), chatId, messageId, newContent)
+        }
+    }
+
+    fun deleteSharedMessage(chatId: String, messageId: String) {
+        viewModelScope.launch {
+            FirestoreSyncManager.deleteSharedMessage(getApplication(), chatId, messageId)
+        }
+    }
+
+    fun deleteSharedChat(chatId: String) {
+        viewModelScope.launch {
+            if (_selectedSharedChatId.value == chatId) {
+                _selectedSharedChatId.value = null
+            }
+            FirestoreSyncManager.deleteOrLeaveSharedChat(getApplication(), chatId)
+        }
     }
 
     fun createGroupConversation(
@@ -574,6 +979,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _ephemeralConversations.value = _ephemeralConversations.value + (id to virtualConv)
             _isGroupEditorOpen.value = false
             _editingGroupConversation.value = null
+            _editingSharedGroup.value = null
+            _selectedSharedChatId.value = null
             _selectedConversationId.value = id
             _targetScrollMessageId.value = null
             onCreated(id)
@@ -590,6 +997,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             )
             _isGroupEditorOpen.value = false
             _editingGroupConversation.value = null
+            _editingSharedGroup.value = null
+            _selectedSharedChatId.value = null
             _selectedConversationId.value = id
             _targetScrollMessageId.value = null
             onCreated(id)
@@ -1074,6 +1483,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun importPickedChatImage(uri: Uri): String? =
         AvatarStorage.copyPickedChatImageToInternal(getApplication(), uri)
 
+    suspend fun importPickedChatWallpaper(uri: Uri): String? =
+        AvatarStorage.copyPickedChatWallpaperToInternal(getApplication(), uri)
+
     fun saveAiNicknames(nicknames: Map<String, String>) {
         viewModelScope.launch {
             repository.updateAiNicknames(nicknames)
@@ -1119,7 +1531,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val targetAppName: String,
         val triggerContext: String,
         val cooldownMinutes: Int,
-        val isEnabled: Boolean
+        val isEnabled: Boolean,
+        val category: String = MacroCategory.GENERAL,
+        val allowReply: Boolean = true,
+        val maxReplyTurns: Int = 1
     )
 
     fun saveAiProfile(
@@ -1170,7 +1585,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     targetAppName = draft.targetAppName,
                     triggerContext = draft.triggerContext,
                     cooldownMinutes = draft.cooldownMinutes,
-                    isEnabled = draft.isEnabled
+                    isEnabled = draft.isEnabled,
+                    isGlobal = false,
+                    category = draft.category,
+                    allowReply = draft.allowReply,
+                    maxReplyTurns = draft.maxReplyTurns
                 )
             }
             _isAiEditorOpen.value = false
@@ -1183,12 +1602,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteCustomAiProfile(profileId: String) {
+    fun deleteAiProfile(profileId: String) {
         viewModelScope.launch {
-            repository.deleteCustomAiProfile(profileId)
+            val currentConv = activeConversation.value
+            if (currentConv != null && !currentConv.isGroup && currentConv.personaId == profileId) {
+                _selectedConversationId.value = null
+            }
+            val removedEphemeralIds = _ephemeralConversations.value
+                .filterValues { !it.isGroup && it.personaId == profileId }
+                .keys
+            if (removedEphemeralIds.isNotEmpty()) {
+                _ephemeralConversations.value = _ephemeralConversations.value - removedEphemeralIds
+                _ephemeralMessages.value = _ephemeralMessages.value - removedEphemeralIds
+            }
+            repository.deleteAiProfile(profileId)
             _isAiEditorOpen.value = false
             _editingAiProfile.value = null
         }
+    }
+
+    fun deleteCustomAiProfile(profileId: String) {
+        deleteAiProfile(profileId)
     }
 
     fun openApiKeySheet() {
@@ -1201,6 +1635,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _connectionTestState.value = ConnectionTestState.Idle
         _pendingMessageToSend.value = null
         _pendingGroupTurn.value = null
+        _pendingSharedGroupTurn.value = null
         _pendingCallAfterApiKey.value = null
         _pendingNovelChoice.value = null
         _pendingNovelOpeningConvId.value = null
@@ -1218,11 +1653,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _connectionTestState.value = ConnectionTestState.Idle
             val pending = _pendingMessageToSend.value
             val pendingGroup = _pendingGroupTurn.value
+            val pendingShared = _pendingSharedGroupTurn.value
             val pendingCall = _pendingCallAfterApiKey.value
             val pendingNovelChoice = _pendingNovelChoice.value
             val pendingNovelOpening = _pendingNovelOpeningConvId.value
             _pendingMessageToSend.value = null
             _pendingGroupTurn.value = null
+            _pendingSharedGroupTurn.value = null
             _pendingCallAfterApiKey.value = null
             _pendingNovelChoice.value = null
             _pendingNovelOpeningConvId.value = null
@@ -1231,6 +1668,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 launchSend(pending.first, pending.second, pending.third)
             } else if (pendingGroup != null && ready) {
                 launchGroupAiTurn(pendingGroup.first, pendingGroup.second)
+            } else if (pendingShared != null && ready) {
+                launchSharedGroupAiTurn(pendingShared.first, pendingShared.second)
             } else if (pendingCall != null && ready) {
                 launchCallSession(pendingCall.first, pendingCall.second)
             } else if (pendingNovelChoice != null && ready) {
@@ -1277,12 +1716,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveUserProfile(
         name: String,
+        username: String,
         avatarPath: String?,
         bannerPath: String?,
         aboutForAi: String
     ) {
         viewModelScope.launch {
-            repository.saveUserProfile(name, avatarPath, bannerPath, aboutForAi)
+            repository.saveUserProfile(name, username, avatarPath, bannerPath, aboutForAi)
+            FirestoreSyncManager.syncUserData(
+                context = getApplication(),
+                profileName = name,
+                username = username,
+                avatarPath = avatarPath,
+                bannerPath = bannerPath,
+                aboutForAi = aboutForAi
+            )
             _showUserProfileSheet.value = false
         }
     }
@@ -1308,6 +1756,66 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun setChatBackgroundStyle(style: ChatBackgroundStyle) {
         viewModelScope.launch {
             repository.setChatBackgroundStyle(style)
+        }
+    }
+
+    fun setChatWallpaperPath(path: String?) {
+        viewModelScope.launch {
+            repository.setChatWallpaperPath(path)
+        }
+    }
+
+    fun setChatWallpaperOpacity(opacity: Float) {
+        viewModelScope.launch {
+            repository.setChatWallpaperOpacity(opacity)
+        }
+    }
+
+    fun setChatWallpaperDim(dim: Float) {
+        viewModelScope.launch {
+            repository.setChatWallpaperDim(dim)
+        }
+    }
+
+    fun setChatWallpaperBlurDp(blurDp: Float) {
+        viewModelScope.launch {
+            repository.setChatWallpaperBlurDp(blurDp)
+        }
+    }
+
+    fun setChatWallpaperScaleMode(mode: ChatWallpaperScaleMode) {
+        viewModelScope.launch {
+            repository.setChatWallpaperScaleMode(mode)
+        }
+    }
+
+    fun setChatBubbleOpacity(opacity: Float) {
+        viewModelScope.launch {
+            repository.setChatBubbleOpacity(opacity)
+        }
+    }
+
+    fun setChatTextScale(scale: Float) {
+        viewModelScope.launch {
+            repository.setChatTextScale(scale)
+        }
+    }
+
+    fun setCustomOutgoingBubbleColor(argb: Long?) {
+        viewModelScope.launch {
+            repository.setCustomOutgoingBubbleColor(argb)
+        }
+    }
+
+    fun setCustomIncomingBubbleColor(argb: Long?) {
+        viewModelScope.launch {
+            repository.setCustomIncomingBubbleColor(argb)
+        }
+    }
+
+    fun resetAdvancedChatTheme() {
+        viewModelScope.launch {
+            repository.resetAdvancedChatTheme()
         }
     }
 
@@ -1374,13 +1882,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveMacro(
         existingId: Long?,
-        personaId: String,
+        personaId: String?,
         title: String,
         targetPackage: String,
         targetAppName: String,
         triggerContext: String,
         cooldownMinutes: Int,
-        isEnabled: Boolean = true
+        isEnabled: Boolean = true,
+        isGlobal: Boolean = personaId.isNullOrBlank(),
+        category: String = MacroCategory.GENERAL,
+        assignedPersonaIds: List<String> = emptyList(),
+        allowReply: Boolean = true,
+        maxReplyTurns: Int = 1
     ) {
         viewModelScope.launch {
             repository.saveMacro(
@@ -1391,7 +1904,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 targetAppName = targetAppName,
                 triggerContext = triggerContext,
                 cooldownMinutes = cooldownMinutes,
-                isEnabled = isEnabled
+                isEnabled = isEnabled,
+                isGlobal = isGlobal,
+                category = category,
+                assignedPersonaIds = assignedPersonaIds,
+                allowReply = allowReply,
+                maxReplyTurns = maxReplyTurns
             )
         }
     }
@@ -1402,14 +1920,64 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun moveMacroToCategory(macroId: Long, category: String) {
+        viewModelScope.launch {
+            repository.moveMacroToCategory(macroId, category)
+        }
+    }
+
+    fun updateGlobalMacroAssignments(macroId: Long, targetPersonaIds: List<String>) {
+        viewModelScope.launch {
+            repository.updateGlobalMacroAssignments(macroId, targetPersonaIds)
+        }
+    }
+
+    fun toggleGlobalMacroPersonaLink(macroId: Long, personaId: String, linked: Boolean) {
+        viewModelScope.launch {
+            repository.toggleGlobalMacroPersonaLink(macroId, personaId, linked)
+        }
+    }
+
+    fun cloneMacroToPersonas(macroId: Long, targetPersonaIds: List<String>) {
+        viewModelScope.launch {
+            repository.cloneMacroToPersonas(macroId, targetPersonaIds)
+        }
+    }
+
+    fun promoteMacroToGlobal(macroId: Long) {
+        viewModelScope.launch {
+            repository.promoteMacroToGlobal(macroId, assignAllChats = true)
+        }
+    }
+
+    fun addMacroCategory(category: String) {
+        viewModelScope.launch {
+            repository.addMacroCategory(category)
+        }
+    }
+
+    fun renameMacroCategory(oldCategory: String, newCategory: String) {
+        viewModelScope.launch {
+            repository.renameMacroCategory(oldCategory, newCategory)
+        }
+    }
+
+    fun deleteMacroCategory(category: String) {
+        viewModelScope.launch {
+            repository.deleteMacroCategory(category)
+        }
+    }
+
     fun deleteMacro(macroId: Long) {
         viewModelScope.launch {
             repository.deleteMacro(macroId)
         }
     }
 
-    suspend fun testMacroTrigger(macro: AiMacroEntity): Result<String> =
-        repository.executeMacroTrigger(getApplication(), macro)
+    suspend fun testMacroTrigger(
+        macro: AiMacroEntity,
+        overridePersonaId: String? = null
+    ): Result<String> = repository.executeMacroTrigger(getApplication(), macro, overridePersonaId)
 
     // --- AI Voice Calls ---
     fun requestCall(profile: AiProfileEntity, conversationId: Long? = null) {
@@ -1614,6 +2182,38 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateAiDeveloperConsole(
+        personaId: String,
+        affection: Int,
+        disgust: Int,
+        relationshipProgress: Int,
+        stage: String,
+        botUserPerception: String,
+        tagline: String,
+        personality: String,
+        behaviorInstructions: String
+    ) {
+        viewModelScope.launch {
+            repository.updateAiDeveloperConsole(
+                personaId = personaId,
+                affection = affection,
+                disgust = disgust,
+                relationshipProgress = relationshipProgress,
+                stage = stage,
+                botUserPerception = botUserPerception,
+                tagline = tagline,
+                personality = personality,
+                behaviorInstructions = behaviorInstructions
+            )
+            val refreshed = repository.getProfileOrDefault(personaId)
+            _activeCallState.value?.let { call ->
+                if (call.profile.id == personaId) {
+                    _activeCallState.value = call.copy(profile = refreshed)
+                }
+            }
+        }
+    }
+
     fun saveCalendarEvent(
         existingId: Long?,
         personaId: String,
@@ -1697,6 +2297,31 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Chat Reminders & App Update Support ---
+    fun acknowledgeForceUpdate() {
+        viewModelScope.launch {
+            repository.recordAppUpdateAcknowledged(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
+            _isForceUpdateRequired.value = false
+            _forcedUpdateVersions.value = null
+        }
+    }
+
+    fun recheckAppVersion() {
+        viewModelScope.launch {
+            val updateResult = repository.checkAppUpdateStatus(
+                versionCode = BuildConfig.VERSION_CODE,
+                versionName = BuildConfig.VERSION_NAME
+            )
+            if (updateResult.status == ChatRepository.AppUpdateStatus.FORCE_UPDATE_REQUIRED) {
+                _isForceUpdateRequired.value = true
+                _forcedUpdateVersions.value = updateResult.currentVersionName to updateResult.latestVersionName
+                _forceUpdatePatreonUrl.value = updateResult.patreonUrl
+            } else {
+                _isForceUpdateRequired.value = false
+                _forcedUpdateVersions.value = null
+            }
+        }
+    }
+
     fun dismissAppUpdateNotice() {
         _appUpdatedNoticeVersion.value = null
     }
@@ -1705,6 +2330,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val updatedConfig = repository.recordUserActivity(now)
+            val currentUser = Firebase.auth.currentUser
+            if (currentUser != null) {
+                _firebaseUid.value = currentUser.uid
+                FirestoreSyncManager.syncUserData(
+                    context = getApplication(),
+                    profileName = updatedConfig.userName.ifBlank { currentUser.displayName ?: "Usuario" },
+                    username = updatedConfig.userUsername,
+                    avatarPath = updatedConfig.userAvatarPath
+                        ?: if (!updatedConfig.hasUserProfile) currentUser.photoUrl?.toString() else null,
+                    bannerPath = updatedConfig.userFullBodyPhotoPath,
+                    aboutForAi = updatedConfig.userAboutForAi
+                )
+            }
             ChatReminderManager.syncReminder(
                 context = getApplication(),
                 enabled = updatedConfig.chatReminderEnabled,
@@ -2369,6 +3007,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        Firebase.auth.removeAuthStateListener(authStateListener)
         localNanoAiService.close()
         super.onCleared()
     }

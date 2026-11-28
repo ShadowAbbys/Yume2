@@ -7,14 +7,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -51,34 +49,92 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.ConversationEntity
+import com.example.data.local.SharedChatRoom
+import com.example.data.local.UserProfileModel
 import com.example.ui.theme.NexoThemeTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateGroupSheet(
     aiProfiles: List<AiProfileEntity>,
-    initialGroup: ConversationEntity?,
+    mutualFriends: List<UserProfileModel> = emptyList(),
+    myUid: String = "",
+    initialGroup: ConversationEntity? = null,
+    initialSharedGroup: SharedChatRoom? = null,
     onDismiss: () -> Unit,
-    onConfirm: (title: String, participants: List<AiProfileEntity>) -> Unit
+    onConfirm: (title: String, selectedFriends: List<UserProfileModel>, selectedAis: List<AiProfileEntity>) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = NexoThemeTokens.colors
-    val isEditing = initialGroup != null
+    val isEditingLocalGroup = initialGroup != null
+    val isEditingSharedGroup = initialSharedGroup != null
+    val isEditing = isEditingLocalGroup || isEditingSharedGroup
 
-    var groupName by remember(initialGroup?.id) {
-        mutableStateOf(initialGroup?.title ?: "")
+    val allAvailableFriends = remember(mutualFriends, initialSharedGroup, myUid) {
+        val byId = linkedMapOf<String, UserProfileModel>()
+        mutualFriends.forEach { byId[it.userId] = it }
+        initialSharedGroup?.members?.values?.forEach { member ->
+            if (member.uid.isNotBlank() && member.uid != myUid && !byId.containsKey(member.uid)) {
+                byId[member.uid] = UserProfileModel(
+                    userId = member.uid,
+                    displayName = member.displayName,
+                    photoUrl = member.photoUrl
+                )
+            }
+        }
+        byId.values.toList()
     }
-    val selectedIds = remember(initialGroup?.id) {
+
+    val allAvailableAis = remember(aiProfiles, initialSharedGroup) {
+        val byId = linkedMapOf<String, AiProfileEntity>()
+        aiProfiles.forEach { byId[it.id] = it }
+        initialSharedGroup?.aiParticipants?.forEach { snap ->
+            if (snap.id.isNotBlank() && !byId.containsKey(snap.id)) {
+                byId[snap.id] = snap.toAiProfileEntity()
+            }
+        }
+        byId.values.toList()
+    }
+
+    var groupName by remember(initialGroup?.id, initialSharedGroup?.chatId) {
+        mutableStateOf(initialSharedGroup?.title ?: initialGroup?.title ?: "")
+    }
+    val selectedFriendIds = remember(initialGroup?.id, initialSharedGroup?.chatId) {
         mutableStateListOf<String>().apply {
-            val existing = initialGroup?.parsedParticipantIds().orEmpty()
-            addAll(existing)
+            if (initialSharedGroup != null) {
+                addAll(initialSharedGroup.memberUids.filter { it != myUid })
+            }
+        }
+    }
+    val selectedAiIds = remember(initialGroup?.id, initialSharedGroup?.chatId) {
+        mutableStateListOf<String>().apply {
+            if (initialSharedGroup != null) {
+                addAll(initialSharedGroup.aiParticipants.map { it.id })
+            } else if (initialGroup != null) {
+                addAll(initialGroup.parsedParticipantIds())
+            }
         }
     }
 
-    val selectedProfiles = remember(selectedIds.toList(), aiProfiles) {
-        selectedIds.mapNotNull { id -> aiProfiles.firstOrNull { it.id == id } }
+    val selectedFriends = remember(selectedFriendIds.toList(), allAvailableFriends) {
+        selectedFriendIds.mapNotNull { id -> allAvailableFriends.firstOrNull { it.userId == id } }
     }
-    val canConfirm = selectedProfiles.size >= 2
+    val selectedAis = remember(selectedAiIds.toList(), allAvailableAis) {
+        selectedAiIds.mapNotNull { id -> allAvailableAis.firstOrNull { it.id == id } }
+    }
+
+    val showFriendsSection = !isEditingLocalGroup && allAvailableFriends.isNotEmpty()
+    val canConfirm = if (isEditingLocalGroup) {
+        selectedAis.size >= 2
+    } else if (isEditingSharedGroup) {
+        selectedFriends.isNotEmpty()
+    } else {
+        selectedFriends.isNotEmpty() || selectedAis.size >= 2
+    }
+
+    val previewProfiles = remember(selectedFriends, selectedAis) {
+        selectedFriends.map { it.toFriendAiProfile() } + selectedAis
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -97,8 +153,8 @@ fun CreateGroupSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (selectedProfiles.size >= 2) {
-                    GroupAvatar(participants = selectedProfiles, size = 46.dp)
+                if (previewProfiles.size >= 2) {
+                    GroupAvatar(participants = previewProfiles, size = 46.dp)
                 } else {
                     Box(
                         contentAlignment = Alignment.Center,
@@ -123,7 +179,9 @@ fun CreateGroupSheet(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = stringResource(R.string.select_group_ais),
+                        text = stringResource(
+                            if (showFriendsSection) R.string.group_mixed_hint else R.string.select_group_ais
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -150,10 +208,94 @@ fun CreateGroupSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 320.dp)
+                    .heightIn(max = 340.dp)
             ) {
-                items(aiProfiles, key = { it.id }) { profile ->
-                    val isSelected = selectedIds.contains(profile.id)
+                if (showFriendsSection) {
+                    item(key = "section_mutual_friends") {
+                        Text(
+                            text = stringResource(R.string.mutual_friends_section),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                        )
+                    }
+                    items(allAvailableFriends, key = { "friend_${it.userId}" }) { friend ->
+                        val isSelected = selectedFriendIds.contains(friend.userId)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        extended.subtleBorder.copy(alpha = 0.7f)
+                                    },
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (isSelected) {
+                                        selectedFriendIds.remove(friend.userId)
+                                    } else {
+                                        selectedFriendIds.add(friend.userId)
+                                    }
+                                }
+                                .testTag("group_friend_toggle_${friend.userId}")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                UserAvatar(
+                                    avatarPath = friend.photoUrl,
+                                    photoUrl = friend.photoUrl,
+                                    userName = friend.displayName,
+                                    size = 44.dp
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = friend.displayName.ifBlank { "Amigo" },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.friend_badge),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1
+                                    )
+                                }
+                                SelectionCheckCircle(isSelected = isSelected)
+                            }
+                        }
+                    }
+
+                    if (allAvailableAis.isNotEmpty()) {
+                        item(key = "section_ai_characters") {
+                            Text(
+                                text = stringResource(R.string.ai_characters_section),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                items(allAvailableAis, key = { "ai_${it.id}" }) { profile ->
+                    val isSelected = selectedAiIds.contains(profile.id)
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = if (isSelected) {
@@ -175,9 +317,9 @@ fun CreateGroupSheet(
                             .clip(RoundedCornerShape(16.dp))
                             .clickable {
                                 if (isSelected) {
-                                    selectedIds.remove(profile.id)
+                                    selectedAiIds.remove(profile.id)
                                 } else {
-                                    selectedIds.add(profile.id)
+                                    selectedAiIds.add(profile.id)
                                 }
                             }
                             .testTag("group_member_toggle_${profile.id}")
@@ -194,7 +336,7 @@ fun CreateGroupSheet(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = profile.name,
+                                    text = profile.displayName(),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onBackground,
                                     maxLines = 1,
@@ -208,37 +350,7 @@ fun CreateGroupSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            extended.searchPillBg
-                                        }
-                                    )
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (isSelected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            extended.subtleBorder
-                                        },
-                                        shape = CircleShape
-                                    )
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
+                            SelectionCheckCircle(isSelected = isSelected)
                         }
                     }
                 }
@@ -246,7 +358,9 @@ fun CreateGroupSheet(
 
             if (!canConfirm) {
                 Text(
-                    text = stringResource(R.string.group_min_ais_error),
+                    text = stringResource(
+                        if (showFriendsSection) R.string.group_min_mixed_error else R.string.group_min_ais_error
+                    ),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -265,7 +379,7 @@ fun CreateGroupSheet(
                     Text(stringResource(R.string.cancel))
                 }
                 Button(
-                    onClick = { onConfirm(groupName, selectedProfiles) },
+                    onClick = { onConfirm(groupName, selectedFriends, selectedAis) },
                     enabled = canConfirm,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -284,6 +398,42 @@ fun CreateGroupSheet(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SelectionCheckCircle(isSelected: Boolean) {
+    val extended = NexoThemeTokens.colors
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(
+                if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    extended.searchPillBg
+                }
+            )
+            .border(
+                width = 1.dp,
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    extended.subtleBorder
+                },
+                shape = CircleShape
+            )
+    ) {
+        if (isSelected) {
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }

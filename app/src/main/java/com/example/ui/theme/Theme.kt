@@ -9,11 +9,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.data.preferences.AppThemePalette
 import com.example.data.preferences.BubbleShapeStyle
 import com.example.data.preferences.ChatBackgroundStyle
+import com.example.data.preferences.ChatWallpaperScaleMode
 import com.example.data.preferences.ThemeMode
 
 @Immutable
@@ -33,7 +35,16 @@ data class NexoExtendedColors(
     val chatTintBackground: Color,
     val bubbleOuterRadius: Dp,
     val bubbleInnerRadius: Dp,
-    val chatBackgroundStyle: ChatBackgroundStyle
+    val chatBackgroundStyle: ChatBackgroundStyle,
+    val chatWallpaperPath: String? = null,
+    val chatWallpaperOpacity: Float = 0.85f,
+    val chatWallpaperDim: Float = 0.20f,
+    val chatWallpaperBlurDp: Float = 0f,
+    val chatWallpaperScaleMode: ChatWallpaperScaleMode = ChatWallpaperScaleMode.COVER,
+    val chatBubbleOpacity: Float = 1.0f,
+    val chatTextScale: Float = 1.0f,
+    val customOutgoingBubbleColor: Color? = null,
+    val customIncomingBubbleColor: Color? = null
 )
 
 val LocalNexoColors = staticCompositionLocalOf {
@@ -42,7 +53,25 @@ val LocalNexoColors = staticCompositionLocalOf {
         isAmoled = false,
         palette = AppThemePalette.PASTEL_PINK,
         bubbleShapeStyle = BubbleShapeStyle.CLASSIC,
-        chatBackgroundStyle = ChatBackgroundStyle.CLEAN
+        chatBackgroundStyle = ChatBackgroundStyle.CLEAN,
+        chatWallpaperPath = null,
+        chatWallpaperOpacity = 0.85f,
+        chatWallpaperDim = 0.20f,
+        chatWallpaperBlurDp = 0f,
+        chatWallpaperScaleMode = ChatWallpaperScaleMode.COVER,
+        chatBubbleOpacity = 1.0f,
+        chatTextScale = 1.0f,
+        customOutgoingBubbleArgb = null,
+        customIncomingBubbleArgb = null
+    )
+}
+
+private fun darkenColor(color: Color, factor: Float = 0.84f): Color {
+    return Color(
+        red = (color.red * factor).coerceIn(0f, 1f),
+        green = (color.green * factor).coerceIn(0f, 1f),
+        blue = (color.blue * factor).coerceIn(0f, 1f),
+        alpha = color.alpha
     )
 }
 
@@ -51,7 +80,16 @@ private fun buildExtendedColors(
     isAmoled: Boolean,
     palette: AppThemePalette,
     bubbleShapeStyle: BubbleShapeStyle,
-    chatBackgroundStyle: ChatBackgroundStyle
+    chatBackgroundStyle: ChatBackgroundStyle,
+    chatWallpaperPath: String?,
+    chatWallpaperOpacity: Float,
+    chatWallpaperDim: Float,
+    chatWallpaperBlurDp: Float,
+    chatWallpaperScaleMode: ChatWallpaperScaleMode,
+    chatBubbleOpacity: Float,
+    chatTextScale: Float,
+    customOutgoingBubbleArgb: Long?,
+    customIncomingBubbleArgb: Long?
 ): NexoExtendedColors {
     val spec = paletteSpecFor(palette)
     val (outerRadius, innerRadius) = when (bubbleShapeStyle) {
@@ -96,12 +134,30 @@ private fun buildExtendedColors(
         )
     }
 
+    val customOutgoing = customOutgoingBubbleArgb?.let { Color(it.toInt()) }
+    val customIncoming = customIncomingBubbleArgb?.let { Color(it.toInt()) }
+
+    val resolvedOutgoingStart = customOutgoing ?: spec.gradientStart
+    val resolvedOutgoingEnd = customOutgoing?.let { darkenColor(it) } ?: spec.gradientEnd
+    val resolvedOutgoingText = if (customOutgoing != null && customOutgoing.luminance() > 0.56f) {
+        Color(0xFF14171A)
+    } else {
+        Color.White
+    }
+
+    val resolvedIncoming = customIncoming ?: incomingBg
+    val resolvedIncomingText = if (customIncoming != null) {
+        if (customIncoming.luminance() > 0.50f) LightTextPrimary else Color.White
+    } else {
+        if (isDark) DarkTextPrimary else LightTextPrimary
+    }
+
     return NexoExtendedColors(
-        bubbleOutgoingStart = spec.gradientStart,
-        bubbleOutgoingEnd = spec.gradientEnd,
-        bubbleIncoming = incomingBg,
-        bubbleIncomingText = if (isDark) DarkTextPrimary else LightTextPrimary,
-        bubbleOutgoingText = Color.White,
+        bubbleOutgoingStart = resolvedOutgoingStart,
+        bubbleOutgoingEnd = resolvedOutgoingEnd,
+        bubbleIncoming = resolvedIncoming,
+        bubbleIncomingText = resolvedIncomingText,
+        bubbleOutgoingText = resolvedOutgoingText,
         subtleBorder = border,
         searchPillBg = searchPill,
         onlineDot = OnlineGreen,
@@ -112,7 +168,16 @@ private fun buildExtendedColors(
         chatTintBackground = tintedBg,
         bubbleOuterRadius = outerRadius,
         bubbleInnerRadius = innerRadius,
-        chatBackgroundStyle = chatBackgroundStyle
+        chatBackgroundStyle = chatBackgroundStyle,
+        chatWallpaperPath = chatWallpaperPath,
+        chatWallpaperOpacity = chatWallpaperOpacity.coerceIn(0f, 1f),
+        chatWallpaperDim = chatWallpaperDim.coerceIn(0f, 0.85f),
+        chatWallpaperBlurDp = chatWallpaperBlurDp.coerceIn(0f, 24f),
+        chatWallpaperScaleMode = chatWallpaperScaleMode,
+        chatBubbleOpacity = chatBubbleOpacity.coerceIn(0.45f, 1f),
+        chatTextScale = chatTextScale.coerceIn(0.85f, 1.30f),
+        customOutgoingBubbleColor = customOutgoing,
+        customIncomingBubbleColor = customIncoming
     )
 }
 
@@ -122,6 +187,15 @@ fun NexoTheme(
     themePalette: AppThemePalette = AppThemePalette.PASTEL_PINK,
     bubbleShapeStyle: BubbleShapeStyle = BubbleShapeStyle.CLASSIC,
     chatBackgroundStyle: ChatBackgroundStyle = ChatBackgroundStyle.CLEAN,
+    chatWallpaperPath: String? = null,
+    chatWallpaperOpacity: Float = 0.85f,
+    chatWallpaperDim: Float = 0.20f,
+    chatWallpaperBlurDp: Float = 0f,
+    chatWallpaperScaleMode: ChatWallpaperScaleMode = ChatWallpaperScaleMode.COVER,
+    chatBubbleOpacity: Float = 1.0f,
+    chatTextScale: Float = 1.0f,
+    customOutgoingBubbleArgb: Long? = null,
+    customIncomingBubbleArgb: Long? = null,
     content: @Composable () -> Unit
 ) {
     val isAmoled = themeMode == ThemeMode.AMOLED
@@ -179,7 +253,16 @@ fun NexoTheme(
         isAmoled = isAmoled,
         palette = themePalette,
         bubbleShapeStyle = bubbleShapeStyle,
-        chatBackgroundStyle = chatBackgroundStyle
+        chatBackgroundStyle = chatBackgroundStyle,
+        chatWallpaperPath = chatWallpaperPath,
+        chatWallpaperOpacity = chatWallpaperOpacity,
+        chatWallpaperDim = chatWallpaperDim,
+        chatWallpaperBlurDp = chatWallpaperBlurDp,
+        chatWallpaperScaleMode = chatWallpaperScaleMode,
+        chatBubbleOpacity = chatBubbleOpacity,
+        chatTextScale = chatTextScale,
+        customOutgoingBubbleArgb = customOutgoingBubbleArgb,
+        customIncomingBubbleArgb = customIncomingBubbleArgb
     )
 
     CompositionLocalProvider(LocalNexoColors provides extendedColors) {

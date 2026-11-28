@@ -53,6 +53,11 @@ fun FormattedMessageText(
     val segments = remember(text) { parseMessageSegments(text) }
     val extended = NexoThemeTokens.colors
     val clipboard = LocalClipboardManager.current
+    val baseBodyStyle = MaterialTheme.typography.bodyLarge
+    val scaledBodyStyle = baseBodyStyle.copy(
+        fontSize = baseBodyStyle.fontSize * extended.chatTextScale,
+        lineHeight = baseBodyStyle.lineHeight * extended.chatTextScale
+    )
 
     Column(
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -73,7 +78,7 @@ fun FormattedMessageText(
                     }
                     Text(
                         text = annotated,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = scaledBodyStyle,
                         color = textColor
                     )
                 }

@@ -40,7 +40,7 @@ fun UserProfileSheet(
     currentConfig: ApiConfig,
     onDismiss: () -> Unit,
     onPickPhoto: suspend (Uri) -> String?,
-    onSave: (name: String, avatarPath: String?, bannerPath: String?, aboutForAi: String) -> Unit
+    onSave: (name: String, username: String, avatarPath: String?, bannerPath: String?, aboutForAi: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = NexoThemeTokens.colors
@@ -48,6 +48,7 @@ fun UserProfileSheet(
     val context = LocalContext.current
 
     var name by remember(currentConfig.userName) { mutableStateOf(currentConfig.userName) }
+    var username by remember(currentConfig.userUsername) { mutableStateOf(currentConfig.userUsername) }
     var avatarPath by remember(currentConfig.userAvatarPath) {
         mutableStateOf(currentConfig.userAvatarPath)
     }
@@ -202,7 +203,17 @@ fun UserProfileSheet(
                                             if (name.isBlank()) {
                                                 name = u.displayName ?: "Usuario"
                                             }
-                                            FirestoreSyncManager.syncUserData(context, name, avatarPath, bannerPath, aboutForAi)
+                                            if (username.isBlank()) {
+                                                username = u.email?.substringBefore("@").orEmpty()
+                                            }
+                                            FirestoreSyncManager.syncUserData(
+                                                context = context,
+                                                profileName = name,
+                                                username = username,
+                                                avatarPath = avatarPath,
+                                                bannerPath = bannerPath,
+                                                aboutForAi = aboutForAi
+                                            )
                                         }
                                         Toast.makeText(context, "¡Sesión iniciada con Google correctamente!", Toast.LENGTH_SHORT).show()
                                     } else {
@@ -247,9 +258,10 @@ fun UserProfileSheet(
                         .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.primaryContainer)
                 ) {
-                    if (!bannerPath.isNullOrBlank()) {
+                    val bannerModel = remember(bannerPath) { resolveComposeImageModel(bannerPath) }
+                    if (bannerModel != null) {
                         AsyncImage(
-                            model = bannerPath,
+                            model = bannerModel,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -349,6 +361,31 @@ fun UserProfileSheet(
             )
 
             OutlinedTextField(
+                value = username,
+                onValueChange = { raw ->
+                    username = raw
+                        .removePrefix("@")
+                        .replace("@", "")
+                        .replace(Regex("\\s+"), "_")
+                        .filter { it.isLetterOrDigit() || it == '_' || it == '.' || it == '-' }
+                        .take(24)
+                },
+                label = { Text(stringResource(R.string.profile_username_label)) },
+                placeholder = { Text(stringResource(R.string.profile_username_hint)) },
+                prefix = { Text("@") },
+                supportingText = { Text(stringResource(R.string.profile_username_helper)) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = extended.subtleBorder
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("user_profile_username_input")
+            )
+
+            OutlinedTextField(
                 value = aboutForAi,
                 onValueChange = { aboutForAi = it },
                 label = { Text(stringResource(R.string.profile_about_label)) },
@@ -381,9 +418,16 @@ fun UserProfileSheet(
                     onClick = {
                         scope.launch {
                             if (Firebase.auth.currentUser != null) {
-                                FirestoreSyncManager.syncUserData(context, name, avatarPath, bannerPath, aboutForAi)
+                                FirestoreSyncManager.syncUserData(
+                                    context = context,
+                                    profileName = name,
+                                    username = username,
+                                    avatarPath = avatarPath,
+                                    bannerPath = bannerPath,
+                                    aboutForAi = aboutForAi
+                                )
                             }
-                            onSave(name, avatarPath, bannerPath, aboutForAi)
+                            onSave(name, username, avatarPath, bannerPath, aboutForAi)
                         }
                     },
                     shape = RoundedCornerShape(14.dp),

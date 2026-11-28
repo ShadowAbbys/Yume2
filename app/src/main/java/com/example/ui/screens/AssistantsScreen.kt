@@ -22,44 +22,98 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GroupAdd
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.AiMacroEntity
 import com.example.data.local.AiProfileEntity
+import com.example.data.local.MacroCategory
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.theme.NexoThemeTokens
+
+private enum class AssistantsSubTab {
+    PERSONAS,
+    MACROS
+}
 
 @Composable
 fun AssistantsScreen(
     profiles: List<AiProfileEntity>,
     existingChatPersonaIds: Set<String> = emptySet(),
+    mutualFriendsCount: Int = 0,
+    allMacros: List<AiMacroEntity> = emptyList(),
+    macroCategories: List<String> = MacroCategory.defaults,
     onCreateNewAi: () -> Unit,
     onCreateGroup: () -> Unit,
     onEditProfile: (AiProfileEntity) -> Unit,
+    onDeleteProfile: (AiProfileEntity) -> Unit = {},
     onStartChatWithProfile: (AiProfileEntity) -> Unit,
     onCallProfile: (AiProfileEntity) -> Unit = {},
+    onOpenMacroPermissions: () -> Unit = {},
+    onSaveMacro: (
+        existingId: Long?,
+        personaId: String?,
+        title: String,
+        targetPackage: String,
+        targetAppName: String,
+        triggerContext: String,
+        cooldownMinutes: Int,
+        isEnabled: Boolean,
+        isGlobal: Boolean,
+        category: String,
+        assignedPersonaIds: List<String>,
+        allowReply: Boolean,
+        maxReplyTurns: Int
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onToggleMacro: (Long, Boolean) -> Unit = { _, _ -> },
+    onDeleteMacro: (Long) -> Unit = {},
+    onTestMacro: suspend (AiMacroEntity, String?) -> Result<String> = { _, _ ->
+        Result.failure(IllegalStateException("Not configured"))
+    },
+    onMoveMacroCategory: (Long, String) -> Unit = { _, _ -> },
+    onUpdateGlobalAssignments: (Long, List<String>) -> Unit = { _, _ -> },
+    onCloneMacroToPersonas: (Long, List<String>) -> Unit = { _, _ -> },
+    onPromoteMacroToGlobal: (Long) -> Unit = {},
+    onAddMacroCategory: (String) -> Unit = {},
+    onRenameMacroCategory: (String, String) -> Unit = { _, _ -> },
+    onDeleteMacroCategory: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extended = NexoThemeTokens.colors
+    var profileToDelete by remember { mutableStateOf<AiProfileEntity?>(null) }
+    var activeSubTab by rememberSaveable { mutableStateOf(AssistantsSubTab.PERSONAS) }
 
     Column(
         modifier = modifier
@@ -76,30 +130,168 @@ fun AssistantsScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Text(
-                text = stringResource(R.string.assistants_title),
+                text = stringResource(
+                    if (activeSubTab == AssistantsSubTab.PERSONAS) {
+                        R.string.assistants_title
+                    } else {
+                        R.string.macros_screen_title
+                    }
+                ),
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground
             )
 
-            Button(
-                onClick = onCreateNewAi,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                modifier = Modifier
-                    .height(44.dp)
-                    .testTag("create_ai_profile_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(stringResource(R.string.create_ai))
+            if (activeSubTab == AssistantsSubTab.PERSONAS) {
+                Button(
+                    onClick = onCreateNewAi,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .height(44.dp)
+                        .testTag("create_ai_profile_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.create_ai))
+                }
             }
+        }
+
+        // Segmented tab selector: Personajes | Macros
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(4.dp)
+            ) {
+                val personasSelected = activeSubTab == AssistantsSubTab.PERSONAS
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (personasSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { activeSubTab = AssistantsSubTab.PERSONAS }
+                        .testTag("assistants_tab_personas")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (personasSelected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.assistants_tab_personas),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (personasSelected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+
+                val macrosSelected = activeSubTab == AssistantsSubTab.MACROS
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (macrosSelected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0f)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { activeSubTab = AssistantsSubTab.MACROS }
+                        .testTag("assistants_tab_macros")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (macrosSelected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (allMacros.isNotEmpty()) {
+                                "${stringResource(R.string.assistants_tab_macros)} (${allMacros.size})"
+                            } else {
+                                stringResource(R.string.assistants_tab_macros)
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (macrosSelected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (activeSubTab == AssistantsSubTab.MACROS) {
+            MacrosScreen(
+                allMacros = allMacros,
+                profiles = profiles,
+                categories = macroCategories,
+                showBackButton = false,
+                applyHeaderTopPadding = false,
+                onOpenMacroPermissions = onOpenMacroPermissions,
+                onSaveMacro = onSaveMacro,
+                onToggleMacro = onToggleMacro,
+                onDeleteMacro = onDeleteMacro,
+                onTestMacro = onTestMacro,
+                onMoveMacroCategory = onMoveMacroCategory,
+                onUpdateGlobalAssignments = onUpdateGlobalAssignments,
+                onCloneMacroToPersonas = onCloneMacroToPersonas,
+                onPromoteMacroToGlobal = onPromoteMacroToGlobal,
+                onAddCategory = onAddMacroCategory,
+                onRenameCategory = onRenameMacroCategory,
+                onDeleteCategory = onDeleteMacroCategory,
+                modifier = Modifier.weight(1f)
+            )
+            return@Column
         }
 
         LazyColumn(
@@ -107,7 +299,7 @@ fun AssistantsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            if (profiles.size >= 2) {
+            if (profiles.size >= 2 || mutualFriendsCount >= 1) {
                 item(key = "create_group_banner") {
                     Surface(
                         shape = RoundedCornerShape(18.dp),
@@ -237,6 +429,20 @@ fun AssistantsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+
+                            IconButton(
+                                onClick = { profileToDelete = profile },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("delete_assistant_${profile.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = stringResource(R.string.ai_delete_profile),
+                                    tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
 
                         if (profile.appearance.isNotBlank()) {
@@ -364,5 +570,39 @@ fun AssistantsScreen(
                 }
             }
         }
+    }
+
+    profileToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { profileToDelete = null },
+            title = { Text(stringResource(R.string.delete_ai_confirm_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.delete_ai_confirm_body,
+                        target.displayName()
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteProfile(target)
+                        profileToDelete = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_assistant_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { profileToDelete = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 }

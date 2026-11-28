@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import androidx.room.Upsert
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -119,7 +120,7 @@ interface ChatDao {
     @Query("SELECT COUNT(*) FROM ai_profiles")
     suspend fun getAiProfileCount(): Int
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertAiProfile(profile: AiProfileEntity)
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -127,6 +128,15 @@ interface ChatDao {
 
     @Query("DELETE FROM ai_profiles WHERE id = :profileId AND isBuiltIn = 0")
     suspend fun deleteCustomAiProfile(profileId: String)
+
+    @Query("DELETE FROM ai_profiles WHERE id = :profileId")
+    suspend fun deleteAiProfileById(profileId: String)
+
+    @Query("DELETE FROM conversations WHERE personaId = :personaId AND isGroup = 0")
+    suspend fun deleteSingleConversationsForPersona(personaId: String)
+
+    @Query("DELETE FROM ai_macros WHERE personaId = :personaId AND isGlobal = 0")
+    suspend fun deleteMacrosForPersona(personaId: String)
 
     @Query("UPDATE ai_profiles SET nickname = :nickname, updatedAt = :updatedAt WHERE id = :profileId")
     suspend fun updateAiNickname(profileId: String, nickname: String, updatedAt: Long)
@@ -167,11 +177,17 @@ interface ChatDao {
     @Query("SELECT * FROM ai_macros ORDER BY createdAt DESC, id DESC")
     fun observeAllMacros(): Flow<List<AiMacroEntity>>
 
+    @Query("SELECT * FROM ai_macros ORDER BY createdAt DESC, id DESC")
+    suspend fun getAllMacrosOnce(): List<AiMacroEntity>
+
     @Query("SELECT * FROM ai_macros WHERE isEnabled = 1")
     suspend fun getEnabledMacros(): List<AiMacroEntity>
 
     @Query("SELECT * FROM ai_macros WHERE id = :macroId LIMIT 1")
     suspend fun getMacroById(macroId: Long): AiMacroEntity?
+
+    @Query("SELECT personaId FROM conversations WHERE isGroup = 0 AND isVisualNovel = 0 ORDER BY updatedAt DESC, id DESC LIMIT 1")
+    suspend fun getLatestSingleConversationPersonaId(): String?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMacro(macro: AiMacroEntity): Long
@@ -181,6 +197,15 @@ interface ChatDao {
 
     @Query("UPDATE ai_macros SET isEnabled = :enabled WHERE id = :macroId")
     suspend fun setMacroEnabled(macroId: Long, enabled: Boolean)
+
+    @Query("UPDATE ai_macros SET category = :category WHERE id = :macroId")
+    suspend fun updateMacroCategory(macroId: Long, category: String)
+
+    @Query("UPDATE ai_macros SET category = :newCategory WHERE category = :oldCategory")
+    suspend fun renameMacroCategory(oldCategory: String, newCategory: String)
+
+    @Query("UPDATE ai_macros SET category = 'General' WHERE category = :oldCategory")
+    suspend fun resetMacroCategoryToGeneral(oldCategory: String)
 
     @Query("UPDATE ai_macros SET lastTriggeredAt = :timestamp WHERE id = :macroId")
     suspend fun updateMacroLastTriggered(macroId: Long, timestamp: Long)
@@ -231,6 +256,26 @@ interface ChatDao {
         disgust: Int,
         relationshipProgress: Int,
         stage: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        "UPDATE ai_profiles SET affection = :affection, disgust = :disgust, " +
+            "relationshipProgress = :relationshipProgress, relationshipStage = :stage, " +
+            "botUserPerception = :botUserPerception, tagline = :tagline, " +
+            "personality = :personality, behaviorInstructions = :behaviorInstructions, " +
+            "updatedAt = :updatedAt WHERE id = :personaId"
+    )
+    suspend fun updateAiDeveloperConsole(
+        personaId: String,
+        affection: Int,
+        disgust: Int,
+        relationshipProgress: Int,
+        stage: String,
+        botUserPerception: String,
+        tagline: String,
+        personality: String,
+        behaviorInstructions: String,
         updatedAt: Long = System.currentTimeMillis()
     )
 
@@ -304,9 +349,6 @@ interface ChatDao {
     @Query("SELECT * FROM messages")
     suspend fun getAllMessagesOnce(): List<MessageEntity>
 
-    @Query("SELECT * FROM ai_macros")
-    suspend fun getAllMacrosOnce(): List<AiMacroEntity>
-
     @Query("SELECT * FROM calendar_events")
     suspend fun getAllCalendarEventsOnce(): List<CalendarEventEntity>
 
@@ -316,10 +358,10 @@ interface ChatDao {
     @Query("SELECT * FROM virtual_home_companions")
     suspend fun getAllVirtualHomeCompanionsOnce(): List<VirtualHomeCompanionEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertAiProfiles(profiles: List<AiProfileEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertConversations(conversations: List<ConversationEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

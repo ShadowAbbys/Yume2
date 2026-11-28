@@ -1,60 +1,150 @@
 package com.example.ui.screens
 
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.PeopleOutline
+import androidx.compose.material.icons.rounded.QuestionAnswer
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import com.example.data.local.ForumComment
+import com.example.data.local.AvatarStorage
 import com.example.data.local.ForumPost
-import com.example.data.local.SharedAiMessage
+import com.example.data.local.SocialNotification
+import com.example.data.local.SocialNotificationType
+import com.example.data.local.UserProfileModel
 import com.example.data.preferences.ApiConfig
+import com.example.data.remote.FirestoreSyncManager
 import com.example.data.repository.ForumRepository
+import com.example.ui.components.ForumNotificationsSheet
+import com.example.ui.components.ForumQuickSearchSheet
+import com.example.ui.components.UserAvatar
+import com.example.ui.components.resolveComposeImageModel
 import com.example.ui.theme.NexoThemeTokens
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+private enum class ForumFeedTab(val label: String, val testTag: String) {
+    FOR_YOU("Para ti", "forum_tab_for_you"),
+    HIGHLIGHTS("Destacados", "forum_tab_highlights"),
+    FOLLOWING("Siguiendo", "forum_tab_following"),
+    AI_QUOTES("Con IA", "forum_tab_ai"),
+    MEDIA("Multimedia", "forum_tab_media")
+}
+
 @Composable
 fun ForumScreen(
     currentConfig: ApiConfig = ApiConfig(),
+    socialNotifications: List<SocialNotification> = emptyList(),
+    unreadNotificationsCount: Int = 0,
+    openNotificationsTrigger: Int = 0,
+    onMarkNotificationRead: (String) -> Unit = {},
+    onMarkAllNotificationsRead: () -> Unit = {},
+    onOpenFriendChat: ((UserProfileModel) -> Unit)? = null,
+    onOpenEditProfile: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val extended = NexoThemeTokens.colors
     val forumRepository = remember { ForumRepository(context) }
-    val currentUserId = Firebase.auth.currentUser?.uid ?: ""
+    var currentUserId by remember { mutableStateOf(Firebase.auth.currentUser?.uid ?: "") }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUserId = auth.currentUser?.uid ?: ""
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose {
+            Firebase.auth.removeAuthStateListener(listener)
+        }
+    }
 
     var posts by remember { mutableStateOf<List<ForumPost>>(emptyList()) }
-    var searchQuery by remember { mutableStateOf("") }
+    var authorProfiles by remember { mutableStateOf<Map<String, UserProfileModel>>(emptyMap()) }
+    var followingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedTab by remember { mutableStateOf(ForumFeedTab.FOR_YOU) }
+    var showQuickSearchSheet by remember { mutableStateOf(false) }
+    var showNotificationsSheet by remember { mutableStateOf(false) }
+    val recentSearches = remember { mutableStateListOf<String>() }
     var showCreatePostDialog by remember { mutableStateOf(false) }
     var selectedPostForDetail by remember { mutableStateOf<ForumPost?>(null) }
     var viewedUserId by remember { mutableStateOf<String?>(null) }
+    var fullScreenImageSource by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openNotificationsTrigger) {
+        if (openNotificationsTrigger > 0) {
+            showNotificationsSheet = true
+        }
+    }
 
     LaunchedEffect(Unit) {
         forumRepository.observePosts().collectLatest { list ->
@@ -62,14 +152,40 @@ fun ForumScreen(
         }
     }
 
-    val filteredPosts = remember(posts, searchQuery) {
-        if (searchQuery.isBlank()) posts
-        else posts.filter {
-            it.content.contains(searchQuery, ignoreCase = true) ||
-            it.authorName.contains(searchQuery, ignoreCase = true) ||
-            (it.sharedAiMessage?.content?.contains(searchQuery, ignoreCase = true) == true)
+    LaunchedEffect(currentUserId) {
+        if (currentUserId.isBlank()) {
+            followingIds = emptySet()
+        } else {
+            FirestoreSyncManager.observeFollowingIds(context).collectLatest { ids ->
+                followingIds = ids
+            }
         }
     }
+
+    LaunchedEffect(posts, currentConfig.userName, currentConfig.userUsername, currentConfig.userAvatarPath) {
+        val uids = posts.map { it.authorId }.filter { it.isNotBlank() }.distinct()
+        if (uids.isNotEmpty()) {
+            val fetched = FirestoreSyncManager.fetchProfilesByIds(context, uids)
+            authorProfiles = fetched.associateBy { it.userId }
+        }
+    }
+
+    val tabPosts = remember(posts, selectedTab, followingIds) {
+        when (selectedTab) {
+            ForumFeedTab.FOR_YOU -> posts
+            ForumFeedTab.HIGHLIGHTS -> posts
+                .filter { it.likesCount > 0 || it.commentsCount > 0 }
+                .sortedWith(
+                    compareByDescending<ForumPost> { it.likesCount * 2 + it.commentsCount }
+                        .thenByDescending { it.createdAt }
+                )
+            ForumFeedTab.FOLLOWING -> posts.filter { followingIds.contains(it.authorId) }
+            ForumFeedTab.AI_QUOTES -> posts.filter { it.sharedAiMessage != null }
+            ForumFeedTab.MEDIA -> posts.filter { !it.imagePath.isNullOrBlank() }
+        }
+    }
+
+    val myDisplayName = currentConfig.userName.ifBlank { "Tú" }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -79,655 +195,484 @@ fun ForumScreen(
                 onClick = { showCreatePostDialog = true },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                shape = RoundedCornerShape(16.dp),
+                shape = CircleShape,
                 modifier = Modifier.testTag("create_forum_post_fab")
             ) {
-                Icon(imageVector = Icons.Rounded.Add, contentDescription = "Nueva publicación")
+                Icon(imageVector = Icons.Rounded.Edit, contentDescription = "Nueva publicación")
             }
         }
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
         ) {
-            // Header & Search
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Foro de la Comunidad",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Comparte tus experiencias de chat, imágenes y debate con otros usuarios",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Buscar publicaciones...") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("forum_search_input")
-            )
-
-            if (filteredPosts.isEmpty()) {
-                Box(
+                    .fillMaxSize()
+                    .widthIn(max = 640.dp)
+            ) {
+                // Twitter-style Top Bar with Quick Search Pill & Notifications Bell
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onOpenEditProfile() }
+                            .testTag("forum_header_avatar")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.QuestionAnswer,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                            modifier = Modifier.size(56.dp)
-                        )
-                        Text(
-                            text = "No hay publicaciones aún",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = "Sé el primero en compartir algo con la comunidad",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        UserAvatar(
+                            avatarPath = currentConfig.userAvatarPath,
+                            photoUrl = currentConfig.userAvatarPath,
+                            userName = myDisplayName,
+                            size = 36.dp
                         )
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(bottom = 80.dp)
-                ) {
-                    items(filteredPosts, key = { it.id }) { post ->
-                        ForumPostCard(
-                            post = post,
-                            currentUserId = currentUserId,
-                            onLikeClick = {
-                                scope.launch { forumRepository.toggleLike(post.id) }
-                            },
-                            onCommentClick = { selectedPostForDetail = post },
-                            onDeletePost = {
-                                scope.launch {
-                                    val res = forumRepository.deletePost(post.id)
-                                    if (res.isSuccess) {
-                                        Toast.makeText(context, "Publicación eliminada", Toast.LENGTH_SHORT).show()
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "YumeFeed",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    // Quick Search Pill
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        border = BorderStroke(0.8.dp, extended.subtleBorder.copy(alpha = 0.7f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(CircleShape)
+                            .clickable { showQuickSearchSheet = true }
+                            .testTag("forum_open_search_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Búsqueda rápida",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = "Buscar...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Notifications Bell with Unread Badge
+                    IconButton(
+                        onClick = { showNotificationsSheet = true },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("forum_open_notifications_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (unreadNotificationsCount > 0) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ) {
+                                        Text(
+                                            text = if (unreadNotificationsCount > 99) "99+" else unreadNotificationsCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
                                     }
                                 }
-                            },
-                            onUserClick = { authorId -> viewedUserId = authorId }
-                        )
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (unreadNotificationsCount > 0) {
+                                    Icons.Rounded.Notifications
+                                } else {
+                                    Icons.Rounded.NotificationsNone
+                                },
+                                contentDescription = "Notificaciones del foro",
+                                tint = if (unreadNotificationsCount > 0) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onBackground
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Twitter-style Feed Tabs (Para ti | Destacados | Siguiendo | Con IA | Multimedia)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    ForumFeedTab.entries.forEach { tab ->
+                        val isSelected = selectedTab == tab
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                .clickable { selectedTab = tab }
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag(tab.testTag)
+                        ) {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.onBackground
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .height(3.dp)
+                                    .width(if (isSelected) 36.dp else 0.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                    )
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 0.8.dp, color = extended.subtleBorder.copy(alpha = 0.7f))
+
+                if (tabPosts.isEmpty()) {
+                    val emptySpec = remember(selectedTab, currentUserId) {
+                        when {
+                            selectedTab == ForumFeedTab.FOLLOWING && currentUserId.isBlank() -> Triple(
+                                Icons.Rounded.PeopleOutline,
+                                "Conecta tu perfil",
+                                "Inicia sesión con Google en Mi Perfil para ver las publicaciones de las personas que sigues."
+                            )
+                            selectedTab == ForumFeedTab.FOLLOWING -> Triple(
+                                Icons.Rounded.PeopleOutline,
+                                "Aún no hay publicaciones aquí",
+                                "Busca personas o sigue a otros usuarios desde Para ti para ver sus publicaciones aquí."
+                            )
+                            selectedTab == ForumFeedTab.HIGHLIGHTS -> Triple(
+                                Icons.Rounded.LocalFireDepartment,
+                                "Todavía no hay destacados",
+                                "Las publicaciones con más me gusta y respuestas aparecerán aquí automáticamente."
+                            )
+                            selectedTab == ForumFeedTab.AI_QUOTES -> Triple(
+                                Icons.Rounded.AutoAwesome,
+                                "Sin citas de IA aún",
+                                "Usa \"Compartir IA\" al publicar para reenviar mensajes de tus chats con IA."
+                            )
+                            selectedTab == ForumFeedTab.MEDIA -> Triple(
+                                Icons.Rounded.Image,
+                                "No hay imágenes aún",
+                                "Las publicaciones que incluyan fotos aparecerán en esta pestaña."
+                            )
+                            else -> Triple(
+                                Icons.Rounded.QuestionAnswer,
+                                "No hay publicaciones aún",
+                                "Sé el primero en compartir algo con la comunidad."
+                            )
+                        }
+                    }
+                    ForumTabEmptyState(
+                        icon = emptySpec.first,
+                        title = emptySpec.second,
+                        subtitle = emptySpec.third,
+                        primaryActionLabel = when {
+                            selectedTab == ForumFeedTab.FOLLOWING && currentUserId.isBlank() -> "Ir a Mi Perfil"
+                            selectedTab == ForumFeedTab.FOLLOWING -> "Buscar personas"
+                            selectedTab != ForumFeedTab.FOR_YOU -> "Explorar Para ti"
+                            else -> "Crear publicación"
+                        },
+                        onPrimaryAction = {
+                            when {
+                                selectedTab == ForumFeedTab.FOLLOWING && currentUserId.isBlank() -> onOpenEditProfile()
+                                selectedTab == ForumFeedTab.FOLLOWING -> showQuickSearchSheet = true
+                                selectedTab != ForumFeedTab.FOR_YOU -> selectedTab = ForumFeedTab.FOR_YOU
+                                else -> showCreatePostDialog = true
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(bottom = 88.dp)
+                    ) {
+                        if (selectedTab == ForumFeedTab.FOR_YOU) {
+                            item(key = "quick_compose_prompt") {
+                                QuickTwitterComposeRow(
+                                    userAvatarPath = currentConfig.userAvatarPath,
+                                    userName = myDisplayName,
+                                    onClick = { showCreatePostDialog = true }
+                                )
+                                HorizontalDivider(
+                                    thickness = 0.8.dp,
+                                    color = extended.subtleBorder.copy(alpha = 0.6f)
+                                )
+                            }
+                        }
+
+                        items(tabPosts, key = { it.id }) { post ->
+                            val isHighlightCard = selectedTab == ForumFeedTab.HIGHLIGHTS ||
+                                (post.likesCount * 2 + post.commentsCount >= 4)
+                            ForumPostCard(
+                                post = post,
+                                currentUserId = currentUserId,
+                                authorProfile = authorProfiles[post.authorId],
+                                currentConfig = currentConfig,
+                                showFeaturedBadge = isHighlightCard,
+                                onLikeClick = {
+                                    scope.launch {
+                                        val res = forumRepository.toggleLike(post.id)
+                                        if (res.isFailure) {
+                                            val msg = res.exceptionOrNull()?.message ?: "Error al dar me gusta"
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                onCommentClick = { selectedPostForDetail = post },
+                                onDeletePost = {
+                                    scope.launch {
+                                        val res = forumRepository.deletePost(post.id)
+                                        if (res.isSuccess) {
+                                            Toast.makeText(context, "Publicación eliminada", Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            val msg = res.exceptionOrNull()?.message ?: "No se pudo eliminar la publicación"
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                onUserClick = { authorId -> viewedUserId = authorId },
+                                onImageClick = { img -> fullScreenImageSource = img }
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showQuickSearchSheet) {
+        ForumQuickSearchSheet(
+            posts = posts,
+            authorProfiles = authorProfiles,
+            followingIds = followingIds,
+            currentUserId = currentUserId,
+            currentConfig = currentConfig,
+            recentQueries = recentSearches,
+            onSaveRecentQuery = { q ->
+                val clean = q.trim()
+                if (clean.isNotBlank()) {
+                    recentSearches.remove(clean)
+                    recentSearches.add(0, clean)
+                    if (recentSearches.size > 8) {
+                        recentSearches.removeAt(recentSearches.lastIndex)
+                    }
+                }
+            },
+            onClearRecentQueries = { recentSearches.clear() },
+            onFollowUserToggle = { targetUid ->
+                if (currentUserId.isBlank()) {
+                    showQuickSearchSheet = false
+                    Toast.makeText(context, "Inicia sesión en Mi Perfil para seguir usuarios.", Toast.LENGTH_SHORT).show()
+                    onOpenEditProfile()
+                } else {
+                    scope.launch {
+                        val res = FirestoreSyncManager.toggleFollowUser(context, targetUid)
+                        res.onFailure { err ->
+                            Toast.makeText(context, err.message ?: "Error al seguir usuario", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onOpenPostDetail = { post ->
+                showQuickSearchSheet = false
+                selectedPostForDetail = post
+            },
+            onOpenUserProfile = { uid ->
+                showQuickSearchSheet = false
+                viewedUserId = uid
+            },
+            onLikePost = { post ->
+                scope.launch {
+                    val res = forumRepository.toggleLike(post.id)
+                    if (res.isFailure) {
+                        Toast.makeText(context, res.exceptionOrNull()?.message ?: "Error al dar me gusta", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onDeletePost = { post ->
+                scope.launch {
+                    val res = forumRepository.deletePost(post.id)
+                    if (res.isSuccess) {
+                        Toast.makeText(context, "Publicación eliminada", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onImageClick = { img -> fullScreenImageSource = img },
+            onDismiss = { showQuickSearchSheet = false }
+        )
+    }
+
+    if (showNotificationsSheet) {
+        ForumNotificationsSheet(
+            notifications = socialNotifications,
+            isAuthenticated = currentUserId.isNotBlank(),
+            onMarkAllRead = onMarkAllNotificationsRead,
+            onOpenNotification = { notif ->
+                if (!notif.read) {
+                    onMarkNotificationRead(notif.id)
+                }
+                showNotificationsSheet = false
+                if (notif.type == SocialNotificationType.FOLLOW) {
+                    if (notif.actorUid.isNotBlank()) {
+                        viewedUserId = notif.actorUid
+                    }
+                } else if (notif.postId.isNotBlank()) {
+                    val existing = posts.firstOrNull { it.id == notif.postId }
+                    if (existing != null) {
+                        selectedPostForDetail = existing
+                    } else {
+                        scope.launch {
+                            val fetched = forumRepository.getPostById(notif.postId)
+                            if (fetched != null) {
+                                selectedPostForDetail = fetched
+                            } else {
+                                Toast.makeText(context, "Esta publicación ya no está disponible.", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            },
+            onOpenActorProfile = { uid ->
+                showNotificationsSheet = false
+                viewedUserId = uid
+            },
+            onOpenAuth = {
+                showNotificationsSheet = false
+                onOpenEditProfile()
+            },
+            onDismiss = { showNotificationsSheet = false }
+        )
     }
 
     if (showCreatePostDialog) {
         CreateForumPostDialog(
+            isAuthenticated = currentUserId.isNotBlank(),
+            isOfflineNano = currentConfig.isOfflineNano,
+            onOpenProfileAuth = {
+                showCreatePostDialog = false
+                onOpenEditProfile()
+            },
             onDismiss = { showCreatePostDialog = false },
             onSubmit = { content, imagePath, sharedAiMsg ->
-                scope.launch {
-                    val res = forumRepository.createPost(content, imagePath, sharedAiMsg)
-                    if (res.isSuccess) {
-                        showCreatePostDialog = false
-                        Toast.makeText(context, "¡Publicación creada con éxito!", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "Error al crear la publicación", Toast.LENGTH_SHORT).show()
+                val res = forumRepository.createPost(content, imagePath, sharedAiMsg)
+                if (res.isSuccess) {
+                    if (imagePath != null) {
+                        AvatarStorage.deleteChatImageIfOwned(imagePath)
                     }
+                    showCreatePostDialog = false
+                    Toast.makeText(context, "¡Publicación enviada!", Toast.LENGTH_SHORT).show()
                 }
+                res
             }
         )
     }
 
-    selectedPostForDetail?.let { post ->
+    selectedPostForDetail?.let { selected ->
+        val livePost = posts.firstOrNull { it.id == selected.id } ?: selected
         ForumPostDetailSheet(
-            post = post,
+            post = livePost,
             currentUserId = currentUserId,
+            currentConfig = currentConfig,
+            authorProfiles = authorProfiles,
             forumRepository = forumRepository,
+            onOpenProfileAuth = {
+                selectedPostForDetail = null
+                onOpenEditProfile()
+            },
             onDismiss = { selectedPostForDetail = null }
         )
     }
 
     viewedUserId?.let { authorUid ->
+        BackHandler { viewedUserId = null }
         UserProfileScreen(
             currentConfig = currentConfig,
             targetUserId = authorUid,
-            onOpenEditProfile = {},
+            onOpenEditProfile = onOpenEditProfile,
+            onOpenFriendChat = onOpenFriendChat?.let { openChat ->
+                { friend ->
+                    viewedUserId = null
+                    openChat(friend)
+                }
+            },
             onBackClick = { viewedUserId = null }
         )
     }
-}
 
-@Composable
-fun ForumPostCard(
-    post: ForumPost,
-    currentUserId: String,
-    onLikeClick: () -> Unit,
-    onCommentClick: () -> Unit,
-    onDeletePost: () -> Unit,
-    onUserClick: ((String) -> Unit)? = null
-) {
-    val extended = NexoThemeTokens.colors
-    val isOwner = post.authorId == currentUserId
-    var showMenu by remember { mutableStateOf(false) }
-    val timeFormatted = remember(post.createdAt) {
-        SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(post.createdAt))
-    }
-    val isLiked = post.likedUserIds.contains(currentUserId)
-
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, extended.subtleBorder),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+    fullScreenImageSource?.let { src ->
+        BackHandler { fullScreenImageSource = null }
+        val model = remember(src) { resolveComposeImageModel(src) }
+        Dialog(
+            onDismissRequest = { fullScreenImageSource = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            // Header
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.94f))
+                    .clickable { fullScreenImageSource = null },
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .then(
-                            if (onUserClick != null && post.authorId.isNotBlank()) {
-                                Modifier.clickable { onUserClick(post.authorId) }
-                            } else Modifier
-                        )
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = post.authorName.take(1).uppercase(),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    Column {
-                        Text(
-                            text = post.authorName,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = timeFormatted,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                if (isOwner) {
-                    Box {
-                        IconButton(onClick = { showMenu = true }) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Eliminar publicación", color = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    showMenu = false
-                                    onDeletePost()
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Content Text
-            if (post.content.isNotBlank()) {
-                Text(
-                    text = post.content,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            // Shared AI Message card
-            post.sharedAiMessage?.let { shared ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                            Text(
-                                text = "Mensaje compartido de ${shared.personaName}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Text(
-                            text = shared.content,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            // Image
-            if (!post.imagePath.isNullOrBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
+                AsyncImage(
+                    model = model ?: src,
+                    contentDescription = "Imagen ampliada",
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp)
-                ) {
-                    AsyncImage(
-                        model = post.imagePath,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-
-            // Actions (Like & Comment)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = onLikeClick,
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = if (isLiked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("${post.likesCount}")
-                }
-
-                TextButton(
-                    onClick = onCommentClick,
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)
-                ) {
-                    Icon(imageVector = Icons.Rounded.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Comentar")
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun CreateForumPostDialog(
-    onDismiss: () -> Unit,
-    onSubmit: (content: String, imagePath: String?, sharedAiMessage: SharedAiMessage?) -> Unit
-) {
-    var content by remember { mutableStateOf("") }
-    var imageUri by remember { mutableStateOf<String?>(null) }
-    var sharedMessageText by remember { mutableStateOf("") }
-    var sharedPersonaName by remember { mutableStateOf("Yume") }
-    var showAiPicker by remember { mutableStateOf(false) }
-
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            imageUri = uri.toString()
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(24.dp)
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text(
-                text = "Crear publicación en el Foro",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-
-            OutlinedTextField(
-                value = content,
-                onValueChange = { content = it },
-                placeholder = { Text("¿Qué quieres compartir con la comunidad?") },
-                minLines = 3,
-                maxLines = 6,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            if (!imageUri.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                ) {
-                    AsyncImage(
-                        model = imageUri,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    IconButton(
-                        onClick = { imageUri = null },
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f), CircleShape)
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Quitar imagen", tint = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-
-            if (!sharedMessageText.isBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(text = "IA: $sharedPersonaName", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Text(text = sharedMessageText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                        }
-                        IconButton(onClick = { sharedMessageText = ""; sharedPersonaName = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Quitar mensaje compartido", modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Imagen")
-                }
-
-                OutlinedButton(
-                    onClick = { showAiPicker = true },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Compartir IA")
-                }
-            }
-
-            Button(
-                onClick = {
-                    if (content.isNotBlank() || !imageUri.isNullOrBlank() || sharedMessageText.isNotBlank()) {
-                        val sharedMsg = if (sharedMessageText.isNotBlank()) {
-                            SharedAiMessage(personaName = sharedPersonaName, content = sharedMessageText)
-                        } else null
-                        onSubmit(content, imageUri, sharedMsg)
-                    }
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Text("Publicar", fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-
-    if (showAiPicker) {
-        var quoteText by remember { mutableStateOf("") }
-        var pName by remember { mutableStateOf("Yume") }
-        AlertDialog(
-            onDismissRequest = { showAiPicker = false },
-            title = { Text("Compartir mensaje de IA") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = pName,
-                        onValueChange = { pName = it },
-                        label = { Text("Nombre del personaje") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = quoteText,
-                        onValueChange = { quoteText = it },
-                        label = { Text("Mensaje o diálogo de la IA") },
-                        minLines = 3,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (quoteText.isNotBlank()) {
-                            sharedMessageText = quoteText
-                            sharedPersonaName = pName.ifBlank { "Yume" }
-                            showAiPicker = false
-                        }
-                    }
-                ) {
-                    Text("Adjuntar")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAiPicker = false }) { Text("Cancelar") }
-            }
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun ForumPostDetailSheet(
-    post: ForumPost,
-    currentUserId: String,
-    forumRepository: ForumRepository,
-    onDismiss: () -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    var comments by remember { mutableStateOf<List<ForumComment>>(emptyList()) }
-    var commentInput by remember { mutableStateOf("") }
-    val isPostOwner = post.authorId == currentUserId
-
-    LaunchedEffect(post.id) {
-        forumRepository.observeComments(post.id).collectLatest { list ->
-            comments = list
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        modifier = Modifier.fillMaxHeight(0.9f)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Header
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Publicación y Comentarios",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Cerrar")
-                }
-            }
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                item {
-                    ForumPostCard(
-                        post = post,
-                        currentUserId = currentUserId,
-                        onLikeClick = { scope.launch { forumRepository.toggleLike(post.id) } },
-                        onCommentClick = {},
-                        onDeletePost = {}
-                    )
-                }
-
-                item {
-                    Text(
-                        text = "Comentarios (${comments.size})",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-
-                if (comments.isEmpty()) {
-                    item {
-                        Text(
-                            text = "No hay comentarios aún. ¡Sé el primero en comentar!",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 16.dp)
-                        )
-                    }
-                } else {
-                    items(comments, key = { it.id }) { comment ->
-                        ForumCommentItem(
-                            comment = comment,
-                            currentUserId = currentUserId,
-                            isPostOwner = isPostOwner,
-                            onDelete = {
-                                scope.launch {
-                                    forumRepository.deleteComment(post.id, comment.id)
-                                    Toast.makeText(context, "Comentario eliminado", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            onToggleHighlight = {
-                                scope.launch {
-                                    forumRepository.toggleHighlightComment(post.id, comment.id, comment.isHighlighted)
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-
-            // Comment input bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = commentInput,
-                    onValueChange = { commentInput = it },
-                    placeholder = { Text("Escribe un comentario...") },
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.weight(1f),
-                    singleLine = true
+                        .padding(16.dp)
                 )
                 IconButton(
-                    onClick = {
-                        if (commentInput.isNotBlank()) {
-                            val text = commentInput
-                            commentInput = ""
-                            scope.launch {
-                                forumRepository.addComment(post.id, text)
-                            }
-                        }
-                    },
+                    onClick = { fullScreenImageSource = null },
                     modifier = Modifier
-                        .size(48.dp)
-                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(16.dp)
+                        .background(Color.Black.copy(alpha = 0.5f), CircleShape)
                 ) {
-                    Icon(Icons.Rounded.Send, contentDescription = "Enviar", tint = MaterialTheme.colorScheme.onPrimary)
+                    Icon(Icons.Rounded.Close, contentDescription = "Cerrar imagen", tint = Color.White)
                 }
             }
         }
@@ -735,86 +680,100 @@ fun ForumPostDetailSheet(
 }
 
 @Composable
-fun ForumCommentItem(
-    comment: ForumComment,
-    currentUserId: String,
-    isPostOwner: Boolean,
-    onDelete: () -> Unit,
-    onToggleHighlight: () -> Unit
+private fun QuickTwitterComposeRow(
+    userAvatarPath: String?,
+    userName: String,
+    onClick: () -> Unit
 ) {
-    val extended = NexoThemeTokens.colors
-    val canModerate = isPostOwner || comment.authorId == currentUserId
-    var showMenu by remember { mutableStateOf(false) }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("forum_quick_compose_row")
+    ) {
+        UserAvatar(
+            avatarPath = userAvatarPath,
+            photoUrl = userAvatarPath,
+            userName = userName,
+            size = 38.dp
+        )
+        Text(
+            text = "¿Qué está pasando? Comparte algo o cita una IA...",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Publicar",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .padding(6.dp)
+                    .size(18.dp)
+            )
+        }
+    }
+}
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (comment.isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-        border = if (comment.isHighlighted) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-        modifier = Modifier.fillMaxWidth()
+@Composable
+private fun ForumTabEmptyState(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    primaryActionLabel: String,
+    onPrimaryAction: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 32.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
             ) {
-                Text(
-                    text = comment.authorName,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(16.dp)
+                        .size(34.dp)
                 )
-                if (comment.isHighlighted) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primary
-                    ) {
-                        Text(
-                            text = "Destacado",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.weight(1f))
-
-                if (canModerate) {
-                    Box {
-                        IconButton(onClick = { showMenu = true }, modifier = Modifier.size(24.dp)) {
-                            Icon(Icons.Rounded.MoreVert, contentDescription = "Opciones", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                            if (isPostOwner) {
-                                DropdownMenuItem(
-                                    text = { Text(if (comment.isHighlighted) "Quitar destacado" else "Destacar comentario") },
-                                    onClick = {
-                                        showMenu = false
-                                        onToggleHighlight()
-                                    },
-                                    leadingIcon = { Icon(Icons.Rounded.Star, contentDescription = null) }
-                                )
-                            }
-                            DropdownMenuItem(
-                                text = { Text("Eliminar", color = MaterialTheme.colorScheme.error) },
-                                onClick = {
-                                    showMenu = false
-                                    onDelete()
-                                },
-                                leadingIcon = { Icon(Icons.Rounded.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
-                            )
-                        }
-                    }
-                }
             }
-
             Text(
-                text = comment.content,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
             )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            OutlinedButton(
+                onClick = onPrimaryAction,
+                shape = CircleShape
+            ) {
+                Text(primaryActionLabel, fontWeight = FontWeight.SemiBold)
+            }
         }
     }
 }

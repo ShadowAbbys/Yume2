@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AiDiaryPageEntity::class,
         VirtualHomeCompanionEntity::class
     ],
-    version = 14,
+    version = 17,
     exportSchema = false
 )
 abstract class NexoDatabase : RoomDatabase() {
@@ -293,6 +293,69 @@ abstract class NexoDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `ai_profiles` ADD COLUMN `botUserPerception` TEXT NOT NULL DEFAULT ''"
+                )
+            }
+        }
+
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_macros_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `personaId` TEXT,
+                        `title` TEXT NOT NULL,
+                        `triggerType` TEXT NOT NULL,
+                        `targetPackage` TEXT NOT NULL,
+                        `targetAppName` TEXT NOT NULL,
+                        `triggerContext` TEXT NOT NULL,
+                        `cooldownMinutes` INTEGER NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `lastTriggeredAt` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `isGlobal` INTEGER NOT NULL DEFAULT 0,
+                        `category` TEXT NOT NULL DEFAULT 'General',
+                        `assignedPersonaIds` TEXT NOT NULL DEFAULT '',
+                        FOREIGN KEY(`personaId`) REFERENCES `ai_profiles`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `ai_macros_new` (
+                        `id`, `personaId`, `title`, `triggerType`, `targetPackage`, `targetAppName`,
+                        `triggerContext`, `cooldownMinutes`, `isEnabled`, `lastTriggeredAt`, `createdAt`,
+                        `isGlobal`, `category`, `assignedPersonaIds`
+                    )
+                    SELECT
+                        `id`, `personaId`, `title`, `triggerType`, `targetPackage`, `targetAppName`,
+                        `triggerContext`, `cooldownMinutes`, `isEnabled`, `lastTriggeredAt`, `createdAt`,
+                        0, 'General', ''
+                    FROM `ai_macros`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `ai_macros`")
+                db.execSQL("ALTER TABLE `ai_macros_new` RENAME TO `ai_macros`")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_macros_personaId` ON `ai_macros` (`personaId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_ai_macros_category` ON `ai_macros` (`category`)"
+                )
+            }
+        }
+
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `ai_macros` ADD COLUMN `allowReply` INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE `ai_macros` ADD COLUMN `maxReplyTurns` INTEGER NOT NULL DEFAULT 1")
+            }
+        }
+
         fun getInstance(context: Context): NexoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -313,7 +376,10 @@ abstract class NexoDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15,
+                        MIGRATION_15_16,
+                        MIGRATION_16_17
                     )
                     .build()
                     .also { INSTANCE = it }

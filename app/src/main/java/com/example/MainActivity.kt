@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -34,6 +37,9 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.SystemUpdateAlt
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -46,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,16 +63,25 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.text.font.FontWeight
@@ -80,14 +96,20 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.local.AiProfileEntity
+import com.example.data.local.SharedChatRoom
+import com.example.data.local.SocialNotification
+import com.example.data.local.UserProfileModel
 import com.example.data.remote.NanoSupportState
 import com.example.data.repository.DefaultAiProfiles
 import com.example.macro.MacroNotificationHelper
+import com.example.notifications.SocialNotificationHelper
 import com.example.ui.components.AiCustomizationSheet
+import com.example.ui.components.AiDeveloperConsoleSheet
 import com.example.ui.components.ApiKeySettingsSheet
 import com.example.ui.components.AppTutorialDialog
 import com.example.ui.components.BetaWelcomeDialog
 import com.example.ui.components.CreateGroupSheet
+import com.example.ui.components.DeveloperConsolePasswordDialog
 import com.example.ui.components.MacroPermissionsDialog
 import com.example.ui.components.OfflineCompatibilityDialog
 import com.example.ui.components.PersonaAvatar
@@ -95,9 +117,6 @@ import com.example.ui.components.PreCallModeDialog
 import com.example.ui.components.ThemeCustomizerSheet
 import com.example.ui.components.UserProfileSheet
 import com.example.ui.components.VisualNovelPickerDialog
-import com.example.ui.components.VirtualHomePickerDialog
-import com.example.ui.components.VirtualHomeSetupDialog
-import com.example.ui.components.BabyArrivalDialog
 import com.example.ui.components.VoiceCallScreen
 import com.example.ui.screens.AssistantsScreen
 import com.example.ui.screens.CalendarScreen
@@ -106,9 +125,10 @@ import com.example.ui.screens.DiariesScreen
 import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.InboxScreen
+import com.example.ui.screens.MacrosScreen
+import com.example.ui.screens.SharedChatScreen
 import com.example.ui.screens.UserProfileScreen
 import com.example.ui.screens.VisualNovelScreen
-import com.example.ui.screens.VirtualHomePlaygroundScreen
 import com.example.ui.theme.NexoTheme
 import com.example.ui.theme.NexoThemeTokens
 import com.example.ui.viewmodel.ChatViewModel
@@ -117,8 +137,11 @@ import com.example.util.LocalePreferenceHelper
 object Routes {
     const val HOME = "home"
     const val CHAT_PATTERN = "chat/{conversationId}"
+    const val SHARED_CHAT_PATTERN = "shared_chat/{chatId}"
     const val DIARIES = "diaries"
+    const val MACROS = "macros"
     fun chat(conversationId: Long) = "chat/$conversationId"
+    fun sharedChat(chatId: String) = "shared_chat/$chatId"
 }
 
 enum class HomeTab {
@@ -131,6 +154,7 @@ enum class HomeTab {
 
 class MainActivity : ComponentActivity() {
     private val pendingNotificationConversationId = mutableStateOf<Long?>(null)
+    private val pendingOpenForumNotifications = mutableStateOf<String?>(null)
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(LocalePreferenceHelper.wrapContext(newBase))
@@ -139,23 +163,38 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingNotificationConversationId.value = extractNotificationConversationId(intent)
+        pendingOpenForumNotifications.value = extractForumNotificationId(intent)
         enableEdgeToEdge()
         setContent {
             val viewModel: ChatViewModel = viewModel()
             val apiConfig by viewModel.apiConfig.collectAsStateWithLifecycle()
             val openConvFromNotif by pendingNotificationConversationId
+            val openForumFromNotif by pendingOpenForumNotifications
 
             NexoTheme(
                 themeMode = apiConfig.themeMode,
                 themePalette = apiConfig.themePalette,
                 bubbleShapeStyle = apiConfig.bubbleShapeStyle,
-                chatBackgroundStyle = apiConfig.chatBackgroundStyle
+                chatBackgroundStyle = apiConfig.chatBackgroundStyle,
+                chatWallpaperPath = apiConfig.chatWallpaperPath,
+                chatWallpaperOpacity = apiConfig.chatWallpaperOpacity,
+                chatWallpaperDim = apiConfig.chatWallpaperDim,
+                chatWallpaperBlurDp = apiConfig.chatWallpaperBlurDp,
+                chatWallpaperScaleMode = apiConfig.chatWallpaperScaleMode,
+                chatBubbleOpacity = apiConfig.chatBubbleOpacity,
+                chatTextScale = apiConfig.chatTextScale,
+                customOutgoingBubbleArgb = apiConfig.customOutgoingBubbleColor,
+                customIncomingBubbleArgb = apiConfig.customIncomingBubbleColor
             ) {
                 NexoApp(
                     viewModel = viewModel,
                     pendingNotificationConversationId = openConvFromNotif,
                     onNotificationConversationConsumed = {
                         pendingNotificationConversationId.value = null
+                    },
+                    pendingForumNotificationId = openForumFromNotif,
+                    onForumNotificationConsumed = {
+                        pendingOpenForumNotifications.value = null
                     },
                     onRecreateActivity = { recreate() }
                 )
@@ -169,12 +208,21 @@ class MainActivity : ComponentActivity() {
         extractNotificationConversationId(intent)?.let { convId ->
             pendingNotificationConversationId.value = convId
         }
+        extractForumNotificationId(intent)?.let { notifId ->
+            pendingOpenForumNotifications.value = notifId
+        }
     }
 
     private fun extractNotificationConversationId(intent: Intent?): Long? {
         val convId = intent?.getLongExtra(MacroNotificationHelper.EXTRA_OPEN_CONVERSATION_ID, -1L)
             ?: -1L
         return convId.takeIf { it > 0L }
+    }
+
+    private fun extractForumNotificationId(intent: Intent?): String? {
+        val shouldOpen = intent?.getBooleanExtra(SocialNotificationHelper.EXTRA_OPEN_FORUM_NOTIFICATIONS, false) == true
+        if (!shouldOpen) return null
+        return intent?.getStringExtra(SocialNotificationHelper.EXTRA_SOCIAL_NOTIFICATION_ID).orEmpty()
     }
 }
 
@@ -183,6 +231,8 @@ private fun NexoApp(
     viewModel: ChatViewModel,
     pendingNotificationConversationId: Long?,
     onNotificationConversationConsumed: () -> Unit,
+    pendingForumNotificationId: String?,
+    onForumNotificationConsumed: () -> Unit,
     onRecreateActivity: () -> Unit
 ) {
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
@@ -201,6 +251,7 @@ private fun NexoApp(
     val apiConfig by viewModel.apiConfig.collectAsStateWithLifecycle()
     val isConfigLoaded by viewModel.isConfigLoaded.collectAsStateWithLifecycle()
     val allMacros by viewModel.allMacros.collectAsStateWithLifecycle()
+    val macroCategories by viewModel.macroCategories.collectAsStateWithLifecycle()
     val showApiKeySheet by viewModel.showApiKeySheet.collectAsStateWithLifecycle()
     val showThemeSheet by viewModel.showThemeSheet.collectAsStateWithLifecycle()
     val showUserProfileSheet by viewModel.showUserProfileSheet.collectAsStateWithLifecycle()
@@ -214,6 +265,9 @@ private fun NexoApp(
     val pendingCallTarget by viewModel.pendingCallTarget.collectAsStateWithLifecycle()
     val activeCallState by viewModel.activeCallState.collectAsStateWithLifecycle()
     val appUpdatedNoticeVersion by viewModel.appUpdatedNoticeVersion.collectAsStateWithLifecycle()
+    val isForceUpdateRequired by viewModel.isForceUpdateRequired.collectAsStateWithLifecycle()
+    val forcedUpdateVersions by viewModel.forcedUpdateVersions.collectAsStateWithLifecycle()
+    val forceUpdatePatreonUrl by viewModel.forceUpdatePatreonUrl.collectAsStateWithLifecycle()
     val isOffline by viewModel.isOffline.collectAsStateWithLifecycle()
     val nanoSupportState by viewModel.nanoSupportState.collectAsStateWithLifecycle()
     val showOfflineCompatibilityDialog by viewModel.showOfflineCompatibilityDialog.collectAsStateWithLifecycle()
@@ -223,21 +277,36 @@ private fun NexoApp(
     val isUpdatingAiDiary by viewModel.isUpdatingAiDiary.collectAsStateWithLifecycle()
     val diaryFeedback by viewModel.diaryFeedback.collectAsStateWithLifecycle()
     val isNovelPickerOpen by viewModel.isNovelPickerOpen.collectAsStateWithLifecycle()
-    val isVirtualHomePickerOpen by viewModel.isVirtualHomePickerOpen.collectAsStateWithLifecycle()
-    val activeVirtualHomeProfile by viewModel.activeVirtualHomeProfile.collectAsStateWithLifecycle()
-    val activeVirtualHomeCompanion by viewModel.activeVirtualHomeCompanion.collectAsStateWithLifecycle()
-    val isVirtualHomeSetupOpen by viewModel.isVirtualHomeSetupOpen.collectAsStateWithLifecycle()
-    val pendingBabyArrivalCompanion by viewModel.pendingBabyArrivalCompanion.collectAsStateWithLifecycle()
-    val allVirtualHomeCompanions by viewModel.allVirtualHomeCompanions.collectAsStateWithLifecycle()
-    val virtualCompanionsMap = remember(allVirtualHomeCompanions) { allVirtualHomeCompanions.associateBy { it.personaId } }
     val showAppTutorial by viewModel.showAppTutorial.collectAsStateWithLifecycle()
+    val firebaseUid by viewModel.firebaseUid.collectAsStateWithLifecycle()
+    val mutualFriends by viewModel.mutualFriends.collectAsStateWithLifecycle()
+    val sharedChats by viewModel.sharedChats.collectAsStateWithLifecycle()
+    val selectedSharedChatId by viewModel.selectedSharedChatId.collectAsStateWithLifecycle()
+    val activeSharedChat by viewModel.activeSharedChat.collectAsStateWithLifecycle()
+    val activeSharedMessages by viewModel.activeSharedMessages.collectAsStateWithLifecycle()
+    val sendingSharedChatIds by viewModel.sendingSharedChatIds.collectAsStateWithLifecycle()
+    val sendingTargetPersonaBySharedChatId by viewModel.sendingTargetPersonaBySharedChatId.collectAsStateWithLifecycle()
+    val editingSharedGroup by viewModel.editingSharedGroup.collectAsStateWithLifecycle()
+    val socialNotifications by viewModel.socialNotifications.collectAsStateWithLifecycle()
+    val unreadSocialNotificationsCount by viewModel.unreadSocialNotificationsCount.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var returnToSettingsAfterProfile by remember { mutableStateOf(false) }
     var autoRequestNotifsInPermDialog by remember { mutableStateOf(false) }
     var currentTab by rememberSaveable { mutableStateOf(HomeTab.CHATS) }
+    var forumNotificationsTrigger by remember { mutableIntStateOf(0) }
     var isDiariesOpenInExpanded by rememberSaveable { mutableStateOf(false) }
+    var isMacrosOpenInExpanded by rememberSaveable { mutableStateOf(false) }
+    var devConsolePasswordTarget by remember { mutableStateOf<Pair<List<AiProfileEntity>, String?>?>(null) }
+    var unlockedDevConsoleTarget by remember { mutableStateOf<Pair<List<AiProfileEntity>, String?>?>(null) }
     val navController = rememberNavController()
+
+    val openAiConsoleForChat: (List<AiProfileEntity>, String?) -> Unit = { profilesList, initialId ->
+        val resolved = profilesList.ifEmpty {
+            listOf(activeProfile ?: aiProfiles.firstOrNull() ?: DefaultAiProfiles.defaults.first())
+        }
+        devConsolePasswordTarget = resolved to initialId
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -282,22 +351,20 @@ private fun NexoApp(
             onNotificationConversationConsumed()
         }
 
-        val vhProfile = activeVirtualHomeProfile
-        val vhCompanion = activeVirtualHomeCompanion
+        LaunchedEffect(pendingForumNotificationId, isExpandedLayout) {
+            val notifId = pendingForumNotificationId ?: return@LaunchedEffect
+            currentTab = HomeTab.FORUM
+            forumNotificationsTrigger++
+            if (notifId.isNotBlank()) {
+                viewModel.markSocialNotificationRead(notifId)
+            }
+            if (!isExpandedLayout) {
+                navController.popBackStack(Routes.HOME, inclusive = false)
+            }
+            onForumNotificationConsumed()
+        }
 
-        if (vhProfile != null && vhCompanion != null) {
-            VirtualHomePlaygroundScreen(
-                profile = vhProfile,
-                companion = vhCompanion,
-                userSpritePath = apiConfig.userSpritePath,
-                userName = apiConfig.userName,
-                userDnaJson = apiConfig.userSpriteDnaJson,
-                onBackClick = viewModel::closeVirtualHomePlayground,
-                onInteract = viewModel::performVirtualHomeInteraction,
-                onMoveUser = { x, y -> viewModel.saveVirtualHomePositions(x, y, vhCompanion.aiPosX, vhCompanion.aiPosY) },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else if (isExpandedLayout) {
+        if (isExpandedLayout) {
             val extended = NexoThemeTokens.colors
             Row(modifier = Modifier.fillMaxSize()) {
                 HomeScaffold(
@@ -306,9 +373,15 @@ private fun NexoApp(
                     viewModel = viewModel,
                     conversations = conversations,
                     aiProfiles = aiProfiles,
+                    mutualFriends = mutualFriends,
+                    sharedChats = sharedChats,
                     selectedConversationId = selectedConversationId,
+                    selectedSharedChatId = selectedSharedChatId,
                     sendingConversationIds = sendingIds,
                     sendingTargetPersonaByConvId = sendingTargetPersonaByConvId,
+                    sendingSharedChatIds = sendingSharedChatIds,
+                    sendingTargetPersonaBySharedChatId = sendingTargetPersonaBySharedChatId,
+                    myUid = firebaseUid.orEmpty(),
                     searchQuery = searchQuery,
                     historyItems = historyItems,
                     historySearchQuery = historySearchQuery,
@@ -316,17 +389,33 @@ private fun NexoApp(
                     apiConfig = apiConfig,
                     isOffline = isOffline,
                     nanoSupportState = nanoSupportState,
+                    socialNotifications = socialNotifications,
+                    unreadSocialNotificationsCount = unreadSocialNotificationsCount,
+                    forumNotificationsTrigger = forumNotificationsTrigger,
                     onOpenConversation = { convId, msgId ->
                         isDiariesOpenInExpanded = false
+                        isMacrosOpenInExpanded = false
+                        viewModel.selectSharedChat(null)
                         viewModel.selectConversation(convId, msgId)
+                    },
+                    onOpenFriendChat = { friend ->
+                        isDiariesOpenInExpanded = false
+                        isMacrosOpenInExpanded = false
+                        viewModel.openOrCreateFriendChat(friend)
+                    },
+                    onOpenSharedChat = { chatId ->
+                        isDiariesOpenInExpanded = false
+                        isMacrosOpenInExpanded = false
+                        viewModel.selectSharedChat(chatId)
                     },
                     onStartNewChat = { profile ->
                         isDiariesOpenInExpanded = false
+                        isMacrosOpenInExpanded = false
+                        viewModel.selectSharedChat(null)
                         viewModel.startNewConversation(profile)
                     },
                     onCreateGroupClick = viewModel::openGroupCreator,
                     onOpenNovelsClick = viewModel::openNovelPicker,
-                    onOpenVirtualHomeClick = viewModel::openVirtualHomePicker,
                     onOpenUserProfile = {
                         returnToSettingsAfterProfile = false
                         viewModel.openUserProfileScreen()
@@ -343,6 +432,8 @@ private fun NexoApp(
                     },
                     onOpenDiaries = {
                         viewModel.selectConversation(null)
+                        viewModel.selectSharedChat(null)
+                        isMacrosOpenInExpanded = false
                         isDiariesOpenInExpanded = true
                     },
                     modifier = Modifier
@@ -357,7 +448,33 @@ private fun NexoApp(
                         .background(extended.subtleBorder)
                 )
 
-                if (isDiariesOpenInExpanded) {
+                if (isMacrosOpenInExpanded) {
+                    MacrosScreen(
+                        allMacros = allMacros,
+                        profiles = aiProfiles,
+                        categories = macroCategories,
+                        showBackButton = true,
+                        onBackClick = { isMacrosOpenInExpanded = false },
+                        onOpenMacroPermissions = {
+                            autoRequestNotifsInPermDialog = false
+                            viewModel.openMacroPermissionsDialog()
+                        },
+                        onSaveMacro = viewModel::saveMacro,
+                        onToggleMacro = viewModel::setMacroEnabled,
+                        onDeleteMacro = viewModel::deleteMacro,
+                        onTestMacro = viewModel::testMacroTrigger,
+                        onMoveMacroCategory = viewModel::moveMacroToCategory,
+                        onUpdateGlobalAssignments = viewModel::updateGlobalMacroAssignments,
+                        onCloneMacroToPersonas = viewModel::cloneMacroToPersonas,
+                        onPromoteMacroToGlobal = viewModel::promoteMacroToGlobal,
+                        onAddCategory = viewModel::addMacroCategory,
+                        onRenameCategory = viewModel::renameMacroCategory,
+                        onDeleteCategory = viewModel::deleteMacroCategory,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                } else if (isDiariesOpenInExpanded) {
                     DiariesScreen(
                         notebookPages = userNotebookPages,
                         conversedProfiles = diaryConversedProfiles,
@@ -384,6 +501,50 @@ private fun NexoApp(
                             isDiariesOpenInExpanded = false
                             val first = aiProfiles.firstOrNull() ?: DefaultAiProfiles.defaults.first()
                             viewModel.startNewConversation(first)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                } else if (selectedSharedChatId != null) {
+                    val activeSharedId = selectedSharedChatId
+                    SharedChatScreen(
+                        room = activeSharedChat,
+                        messages = activeSharedMessages,
+                        myUid = firebaseUid.orEmpty(),
+                        localProfiles = aiProfiles,
+                        mutualFriends = mutualFriends,
+                        isSendingAi = activeSharedId != null && sendingSharedChatIds.contains(activeSharedId),
+                        typingPersonaId = activeSharedId?.let { sendingTargetPersonaBySharedChatId[it] },
+                        apiConfig = apiConfig,
+                        showBackButton = false,
+                        onBackClick = { viewModel.selectSharedChat(null) },
+                        onSendMessage = { text ->
+                            activeSharedId?.let { viewModel.sendSharedMessage(it, text) }
+                        },
+                        onTriggerAiTurn = { targetPersonaId ->
+                            activeSharedId?.let { viewModel.triggerSharedGroupAiTurn(it, targetPersonaId) }
+                        },
+                        onEditMessage = { msgId, newText ->
+                            activeSharedId?.let { viewModel.editSharedMessage(it, msgId, newText) }
+                        },
+                        onDeleteMessage = { msgId ->
+                            activeSharedId?.let { viewModel.deleteSharedMessage(it, msgId) }
+                        },
+                        onEditGroupClick = {
+                            activeSharedChat?.let { viewModel.openSharedGroupEditor(it) }
+                        },
+                        onOpenThemeCustomizer = viewModel::openThemeSheet,
+                        onOpenApiSettings = viewModel::openApiKeySheet,
+                        onOpenAiConsole = {
+                            val localById = aiProfiles.associateBy { it.id }
+                            val roomAis = activeSharedChat?.aiParticipants.orEmpty().map {
+                                localById[it.id] ?: it.toAiProfileEntity()
+                            }
+                            openAiConsoleForChat(roomAis, roomAis.firstOrNull()?.id)
+                        },
+                        onDeleteChat = {
+                            activeSharedId?.let { viewModel.deleteSharedChat(it) }
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -436,6 +597,17 @@ private fun NexoApp(
                             },
                             onOpenApiSettings = viewModel::openApiKeySheet,
                             onOpenThemeCustomizer = viewModel::openThemeSheet,
+                            onOpenAiConsole = {
+                                val target = activeProfile ?: aiProfiles.firstOrNull {
+                                    it.id == activeConversation?.personaId
+                                } ?: DefaultAiProfiles.defaults.first()
+                                openAiConsoleForChat(listOf(target), target.id)
+                            },
+                            onDeleteChat = {
+                                selectedConversationId?.let { id ->
+                                    viewModel.deleteConversation(id)
+                                }
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -513,10 +685,39 @@ private fun NexoApp(
                             },
                             onOpenThemeCustomizer = viewModel::openThemeSheet,
                             onOpenApiSettings = viewModel::openApiKeySheet,
+                            onOpenAiConsole = {
+                                val conv = activeConversation
+                                val profilesById = aiProfiles.associateBy { it.id }
+                                val list = if (conv?.isGroup == true) {
+                                    conv.parsedParticipantIds().mapNotNull { profilesById[it] }
+                                        .ifEmpty { listOfNotNull(activeProfile) }
+                                } else {
+                                    listOfNotNull(
+                                        activeProfile ?: profilesById[conv?.personaId]
+                                    )
+                                }
+                                openAiConsoleForChat(list, conv?.personaId ?: list.firstOrNull()?.id)
+                            },
+                            allMacros = allMacros,
+                            macroCategories = macroCategories,
+                            onToggleGlobalMacroLink = viewModel::toggleGlobalMacroPersonaLink,
+                            onCloneGlobalMacroToPersona = { macroId, pid ->
+                                viewModel.cloneMacroToPersonas(macroId, listOf(pid))
+                            },
+                            onTestMacro = viewModel::testMacroTrigger,
+                            onOpenGlobalMacrosManager = {
+                                isDiariesOpenInExpanded = false
+                                isMacrosOpenInExpanded = true
+                            },
                             onChangeOfflineStorageMode = viewModel::setOfflineChatStorageMode,
                             onDiscardEphemeralChat = {
                                 selectedConversationId?.let { id ->
                                     viewModel.discardEphemeralSession(id)
+                                }
+                            },
+                            onDeleteChat = {
+                                selectedConversationId?.let { id ->
+                                    viewModel.deleteConversation(id)
                                 }
                             },
                             modifier = Modifier
@@ -565,9 +766,15 @@ private fun NexoApp(
                         viewModel = viewModel,
                         conversations = conversations,
                         aiProfiles = aiProfiles,
+                        mutualFriends = mutualFriends,
+                        sharedChats = sharedChats,
                         selectedConversationId = selectedConversationId,
+                        selectedSharedChatId = selectedSharedChatId,
                         sendingConversationIds = sendingIds,
                         sendingTargetPersonaByConvId = sendingTargetPersonaByConvId,
+                        sendingSharedChatIds = sendingSharedChatIds,
+                        sendingTargetPersonaBySharedChatId = sendingTargetPersonaBySharedChatId,
+                        myUid = firebaseUid.orEmpty(),
                         searchQuery = searchQuery,
                         historyItems = historyItems,
                         historySearchQuery = historySearchQuery,
@@ -575,18 +782,31 @@ private fun NexoApp(
                         apiConfig = apiConfig,
                         isOffline = isOffline,
                         nanoSupportState = nanoSupportState,
+                        socialNotifications = socialNotifications,
+                        unreadSocialNotificationsCount = unreadSocialNotificationsCount,
+                        forumNotificationsTrigger = forumNotificationsTrigger,
                         onOpenConversation = { convId, msgId ->
+                            viewModel.selectSharedChat(null)
                             viewModel.selectConversation(convId, msgId)
                             navController.navigate(Routes.chat(convId))
                         },
+                        onOpenFriendChat = { friend ->
+                            viewModel.openOrCreateFriendChat(friend) { chatId ->
+                                navController.navigate(Routes.sharedChat(chatId))
+                            }
+                        },
+                        onOpenSharedChat = { chatId ->
+                            viewModel.selectSharedChat(chatId)
+                            navController.navigate(Routes.sharedChat(chatId))
+                        },
                         onStartNewChat = { profile ->
+                            viewModel.selectSharedChat(null)
                             viewModel.startNewConversation(profile) { newId ->
                                 navController.navigate(Routes.chat(newId))
                             }
                         },
                         onCreateGroupClick = viewModel::openGroupCreator,
                         onOpenNovelsClick = viewModel::openNovelPicker,
-                        onOpenVirtualHomeClick = viewModel::openVirtualHomePicker,
                         onOpenUserProfile = {
                             returnToSettingsAfterProfile = false
                             viewModel.openUserProfileScreen()
@@ -661,7 +881,17 @@ private fun NexoApp(
                                 viewModel.openUserProfileScreen()
                             },
                             onOpenApiSettings = viewModel::openApiKeySheet,
-                            onOpenThemeCustomizer = viewModel::openThemeSheet
+                            onOpenThemeCustomizer = viewModel::openThemeSheet,
+                            onOpenAiConsole = {
+                                val target = activeProfile ?: aiProfiles.firstOrNull {
+                                    it.id == activeConversation?.personaId
+                                } ?: DefaultAiProfiles.defaults.first()
+                                openAiConsoleForChat(listOf(target), target.id)
+                            },
+                            onDeleteChat = {
+                                viewModel.deleteConversation(conversationId)
+                                navController.popBackStack()
+                            }
                         )
                     } else {
                         ChatScreen(
@@ -718,12 +948,107 @@ private fun NexoApp(
                             },
                             onOpenThemeCustomizer = viewModel::openThemeSheet,
                             onOpenApiSettings = viewModel::openApiKeySheet,
+                            onOpenAiConsole = {
+                                val conv = activeConversation
+                                val profilesById = aiProfiles.associateBy { it.id }
+                                val list = if (conv?.isGroup == true) {
+                                    conv.parsedParticipantIds().mapNotNull { profilesById[it] }
+                                        .ifEmpty { listOfNotNull(activeProfile) }
+                                } else {
+                                    listOfNotNull(
+                                        activeProfile ?: profilesById[conv?.personaId]
+                                    )
+                                }
+                                openAiConsoleForChat(list, conv?.personaId ?: list.firstOrNull()?.id)
+                            },
+                            allMacros = allMacros,
+                            macroCategories = macroCategories,
+                            onToggleGlobalMacroLink = viewModel::toggleGlobalMacroPersonaLink,
+                            onCloneGlobalMacroToPersona = { macroId, pid ->
+                                viewModel.cloneMacroToPersonas(macroId, listOf(pid))
+                            },
+                            onTestMacro = viewModel::testMacroTrigger,
+                            onOpenGlobalMacrosManager = {
+                                navController.navigate(Routes.MACROS) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onChangeOfflineStorageMode = viewModel::setOfflineChatStorageMode,
                             onDiscardEphemeralChat = {
                                 viewModel.discardEphemeralSession(conversationId)
+                            },
+                            onDeleteChat = {
+                                viewModel.deleteConversation(conversationId)
+                                navController.popBackStack()
                             }
                         )
                     }
+                }
+
+                composable(
+                    route = Routes.SHARED_CHAT_PATTERN,
+                    arguments = listOf(navArgument("chatId") { type = NavType.StringType }),
+                    enterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Left,
+                            tween(240)
+                        )
+                    },
+                    popExitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Right,
+                            tween(240)
+                        )
+                    }
+                ) { backStackEntry ->
+                    val chatId = backStackEntry.arguments?.getString("chatId").orEmpty()
+                    LaunchedEffect(chatId) {
+                        if (chatId.isNotBlank() && selectedSharedChatId != chatId) {
+                            viewModel.selectSharedChat(chatId)
+                        }
+                    }
+
+                    SharedChatScreen(
+                        room = activeSharedChat,
+                        messages = activeSharedMessages,
+                        myUid = firebaseUid.orEmpty(),
+                        localProfiles = aiProfiles,
+                        mutualFriends = mutualFriends,
+                        isSendingAi = sendingSharedChatIds.contains(chatId),
+                        typingPersonaId = sendingTargetPersonaBySharedChatId[chatId],
+                        apiConfig = apiConfig,
+                        showBackButton = true,
+                        onBackClick = {
+                            viewModel.selectSharedChat(null)
+                            navController.popBackStack()
+                        },
+                        onSendMessage = { text -> viewModel.sendSharedMessage(chatId, text) },
+                        onTriggerAiTurn = { targetPersonaId ->
+                            viewModel.triggerSharedGroupAiTurn(chatId, targetPersonaId)
+                        },
+                        onEditMessage = { msgId, newText ->
+                            viewModel.editSharedMessage(chatId, msgId, newText)
+                        },
+                        onDeleteMessage = { msgId ->
+                            viewModel.deleteSharedMessage(chatId, msgId)
+                        },
+                        onEditGroupClick = {
+                            activeSharedChat?.let { viewModel.openSharedGroupEditor(it) }
+                        },
+                        onOpenThemeCustomizer = viewModel::openThemeSheet,
+                        onOpenApiSettings = viewModel::openApiKeySheet,
+                        onOpenAiConsole = {
+                            val localById = aiProfiles.associateBy { it.id }
+                            val roomAis = activeSharedChat?.aiParticipants.orEmpty().map {
+                                localById[it.id] ?: it.toAiProfileEntity()
+                            }
+                            openAiConsoleForChat(roomAis, roomAis.firstOrNull()?.id)
+                        },
+                        onDeleteChat = {
+                            viewModel.deleteSharedChat(chatId)
+                            navController.popBackStack()
+                        }
+                    )
                 }
 
                 composable(
@@ -773,6 +1098,45 @@ private fun NexoApp(
                         }
                     )
                 }
+
+                composable(
+                    route = Routes.MACROS,
+                    enterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Left,
+                            tween(240)
+                        )
+                    },
+                    popExitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Right,
+                            tween(240)
+                        )
+                    }
+                ) {
+                    MacrosScreen(
+                        allMacros = allMacros,
+                        profiles = aiProfiles,
+                        categories = macroCategories,
+                        showBackButton = true,
+                        onBackClick = { navController.popBackStack() },
+                        onOpenMacroPermissions = {
+                            autoRequestNotifsInPermDialog = false
+                            viewModel.openMacroPermissionsDialog()
+                        },
+                        onSaveMacro = viewModel::saveMacro,
+                        onToggleMacro = viewModel::setMacroEnabled,
+                        onDeleteMacro = viewModel::deleteMacro,
+                        onTestMacro = viewModel::testMacroTrigger,
+                        onMoveMacroCategory = viewModel::moveMacroToCategory,
+                        onUpdateGlobalAssignments = viewModel::updateGlobalMacroAssignments,
+                        onCloneMacroToPersonas = viewModel::cloneMacroToPersonas,
+                        onPromoteMacroToGlobal = viewModel::promoteMacroToGlobal,
+                        onAddCategory = viewModel::addMacroCategory,
+                        onRenameCategory = viewModel::renameMacroCategory,
+                        onDeleteCategory = viewModel::deleteMacroCategory
+                    )
+                }
             }
         }
 
@@ -807,6 +1171,17 @@ private fun NexoApp(
                     autoRequestNotifsInPermDialog = false
                     viewModel.openMacroPermissionsDialog()
                 },
+                onOpenGlobalMacros = {
+                    viewModel.dismissApiKeySheet()
+                    if (isExpandedLayout) {
+                        isDiariesOpenInExpanded = false
+                        isMacrosOpenInExpanded = true
+                    } else {
+                        navController.navigate(Routes.MACROS) {
+                            launchSingleTop = true
+                        }
+                    }
+                },
                 onChatReminderEnabledChange = viewModel::setChatReminderEnabled,
                 onChatReminderIntervalChange = viewModel::setChatReminderIntervalHours,
                 onSendTestReminder = viewModel::sendTestReminderNotification,
@@ -836,8 +1211,8 @@ private fun NexoApp(
                 currentConfig = apiConfig,
                 onDismiss = { viewModel.dismissUserProfileSheet() },
                 onPickPhoto = viewModel::importPickedAvatar,
-                onSave = { name, avatarPath, bannerPath, aboutForAi ->
-                    viewModel.saveUserProfile(name, avatarPath, bannerPath, aboutForAi)
+                onSave = { name, username, avatarPath, bannerPath, aboutForAi ->
+                    viewModel.saveUserProfile(name, username, avatarPath, bannerPath, aboutForAi)
                 }
             )
         }
@@ -849,7 +1224,53 @@ private fun NexoApp(
                 onThemeModeChange = viewModel::setThemeMode,
                 onPaletteChange = viewModel::setThemePalette,
                 onBubbleStyleChange = viewModel::setBubbleShapeStyle,
-                onChatBackgroundStyleChange = viewModel::setChatBackgroundStyle
+                onChatBackgroundStyleChange = viewModel::setChatBackgroundStyle,
+                onPickWallpaper = viewModel::importPickedChatWallpaper,
+                onWallpaperPathChange = viewModel::setChatWallpaperPath,
+                onWallpaperOpacityChange = viewModel::setChatWallpaperOpacity,
+                onWallpaperDimChange = viewModel::setChatWallpaperDim,
+                onWallpaperBlurChange = viewModel::setChatWallpaperBlurDp,
+                onWallpaperScaleModeChange = viewModel::setChatWallpaperScaleMode,
+                onBubbleOpacityChange = viewModel::setChatBubbleOpacity,
+                onTextScaleChange = viewModel::setChatTextScale,
+                onCustomOutgoingBubbleColorChange = viewModel::setCustomOutgoingBubbleColor,
+                onCustomIncomingBubbleColorChange = viewModel::setCustomIncomingBubbleColor,
+                onResetAllChatTheme = viewModel::resetAdvancedChatTheme
+            )
+        }
+
+        devConsolePasswordTarget?.let { target ->
+            DeveloperConsolePasswordDialog(
+                onDismiss = { devConsolePasswordTarget = null },
+                onAuthenticated = {
+                    unlockedDevConsoleTarget = target
+                    devConsolePasswordTarget = null
+                }
+            )
+        }
+
+        unlockedDevConsoleTarget?.let { (rawProfiles, initialPersonaId) ->
+            val profilesById = remember(aiProfiles) { aiProfiles.associateBy { it.id } }
+            val liveProfiles = remember(rawProfiles, profilesById) {
+                rawProfiles.map { profilesById[it.id] ?: it }
+            }
+            AiDeveloperConsoleSheet(
+                profiles = liveProfiles,
+                initialPersonaId = initialPersonaId,
+                onSave = { personaId, affection, disgust, progress, stage, perception, tagline, personality, behaviors ->
+                    viewModel.updateAiDeveloperConsole(
+                        personaId = personaId,
+                        affection = affection,
+                        disgust = disgust,
+                        relationshipProgress = progress,
+                        stage = stage,
+                        botUserPerception = perception,
+                        tagline = tagline,
+                        personality = personality,
+                        behaviorInstructions = behaviors
+                    )
+                },
+                onDismiss = { unlockedDevConsoleTarget = null }
             )
         }
 
@@ -857,11 +1278,13 @@ private fun NexoApp(
             val macrosForEditingProfile = remember(allMacros, editingAiProfile?.id) {
                 val targetId = editingAiProfile?.id
                 if (targetId == null) emptyList()
-                else allMacros.filter { it.personaId == targetId }
+                else allMacros.filter { it.appliesToPersona(targetId) }
             }
             AiCustomizationSheet(
                 initialProfile = editingAiProfile,
                 macrosForProfile = macrosForEditingProfile,
+                allMacros = allMacros,
+                macroCategories = macroCategories,
                 onDismiss = viewModel::dismissAiEditor,
                 onPickPhoto = viewModel::importPickedAvatar,
                 onSophisticateOpening = viewModel::sophisticateOpeningIntro,
@@ -869,6 +1292,11 @@ private fun NexoApp(
                 onToggleMacro = viewModel::setMacroEnabled,
                 onDeleteMacro = viewModel::deleteMacro,
                 onTestMacro = viewModel::testMacroTrigger,
+                onToggleGlobalMacroLink = viewModel::toggleGlobalMacroPersonaLink,
+                onCloneGlobalMacroToPersona = { macroId, pid ->
+                    viewModel.cloneMacroToPersonas(macroId, listOf(pid))
+                },
+                onCreateMacroCategory = viewModel::addMacroCategory,
                 onRequestMacroPermissions = {
                     autoRequestNotifsInPermDialog = false
                     viewModel.openMacroPermissionsDialog()
@@ -953,50 +1381,47 @@ private fun NexoApp(
             )
         }
 
-        if (isVirtualHomePickerOpen) {
-            VirtualHomePickerDialog(
-                aiProfiles = aiProfiles,
-                companionsMap = virtualCompanionsMap,
-                onDismiss = viewModel::dismissVirtualHomePicker,
-                onSelectCompanion = viewModel::selectCompanionForVirtualHome
-            )
-        }
-
-        if (isVirtualHomeSetupOpen && activeVirtualHomeProfile != null) {
-            VirtualHomeSetupDialog(
-                profile = activeVirtualHomeProfile!!,
-                onDismiss = viewModel::dismissVirtualHomeSetup,
-                onGenerateSprites = { uUri, aUri, style ->
-                    viewModel.generateVirtualHomeSprites(uUri, aUri, style)
-                }
-            )
-        }
-
-        pendingBabyArrivalCompanion?.let { comp ->
-            val babyProfile = aiProfiles.firstOrNull { it.id == comp.personaId } ?: aiProfiles.firstOrNull()
-            BabyArrivalDialog(
-                babyName = comp.babyName,
-                aiName = babyProfile?.displayName() ?: "IA",
-                traitsSummary = comp.babyTraitsSummary,
-                onSaveName = viewModel::updateVirtualHomeBabyName,
-                onDismiss = viewModel::dismissBabyArrivalDialog
-            )
-        }
-
         if (isGroupEditorOpen) {
             CreateGroupSheet(
                 aiProfiles = aiProfiles,
+                mutualFriends = mutualFriends,
+                myUid = firebaseUid.orEmpty(),
                 initialGroup = editingGroupConversation,
+                initialSharedGroup = editingSharedGroup,
                 onDismiss = viewModel::dismissGroupEditor,
-                onConfirm = { title, participants ->
-                    val existing = editingGroupConversation
-                    if (existing != null) {
-                        viewModel.updateGroupConversation(existing.id, title, participants)
-                    } else {
-                        viewModel.createGroupConversation(title, participants) { newConvId ->
-                            if (!isExpandedLayout) {
-                                navController.navigate(Routes.chat(newConvId))
-                            }
+                onConfirm = { title, selectedFriends, selectedAis ->
+                    val existingShared = editingSharedGroup
+                    val existingLocal = editingGroupConversation
+                    when {
+                        existingShared != null -> {
+                            viewModel.updateSharedGroupConversation(
+                                chatId = existingShared.chatId,
+                                title = title,
+                                friends = selectedFriends,
+                                aiParticipants = selectedAis
+                            )
+                        }
+                        existingLocal != null -> {
+                            viewModel.updateGroupConversation(existingLocal.id, title, selectedAis)
+                        }
+                        else -> {
+                            viewModel.createMixedGroupConversation(
+                                title = title,
+                                friends = selectedFriends,
+                                aiParticipants = selectedAis,
+                                onRoomCreated = { newConvId ->
+                                    isDiariesOpenInExpanded = false
+                                    if (!isExpandedLayout) {
+                                        navController.navigate(Routes.chat(newConvId))
+                                    }
+                                },
+                                onSharedCreated = { newChatId ->
+                                    isDiariesOpenInExpanded = false
+                                    if (!isExpandedLayout) {
+                                        navController.navigate(Routes.sharedChat(newChatId))
+                                    }
+                                }
+                            )
                         }
                     }
                 }
@@ -1089,6 +1514,159 @@ private fun NexoApp(
                 }
             }
         }
+
+        if (isForceUpdateRequired) {
+            val uriHandler = LocalUriHandler.current
+            val currentVer = forcedUpdateVersions?.first ?: BuildConfig.VERSION_NAME
+            val requiredVer = forcedUpdateVersions?.second ?: "0.1.4"
+            val targetPatreon = forceUpdatePatreonUrl
+
+            BackHandler(enabled = true) {
+                // Blocks back navigation while update is mandatory
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = 0.96f))
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 8.dp,
+                    shadowElevation = 16.dp,
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 480.dp)
+                        .testTag("force_update_dialog")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.size(56.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdateAlt,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.force_update_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = stringResource(R.string.force_update_message, currentVer, requiredVer),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+
+                        // Direct Patreon Link Card
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    uriHandler.openUri(targetPatreon)
+                                }
+                                .testTag("force_update_patreon_card")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.force_update_patreon_desc),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = targetPatreon,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        textDecoration = TextDecoration.Underline,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        Button(
+                            onClick = { uriHandler.openUri(targetPatreon) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("force_update_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.OpenInNew,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = stringResource(R.string.force_update_cta),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = viewModel::recheckAppVersion,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .testTag("force_update_retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.force_update_recheck_cta),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1099,9 +1677,15 @@ private fun HomeScaffold(
     viewModel: ChatViewModel,
     conversations: List<com.example.data.local.ConversationEntity>,
     aiProfiles: List<AiProfileEntity>,
+    mutualFriends: List<UserProfileModel>,
+    sharedChats: List<SharedChatRoom>,
     selectedConversationId: Long?,
+    selectedSharedChatId: String?,
     sendingConversationIds: Set<Long>,
     sendingTargetPersonaByConvId: Map<Long, String>,
+    sendingSharedChatIds: Set<String>,
+    sendingTargetPersonaBySharedChatId: Map<String, String>,
+    myUid: String,
     searchQuery: String,
     historyItems: List<com.example.data.local.HistoryMessageItem>,
     historySearchQuery: String,
@@ -1109,11 +1693,15 @@ private fun HomeScaffold(
     apiConfig: com.example.data.preferences.ApiConfig,
     isOffline: Boolean,
     nanoSupportState: NanoSupportState,
+    socialNotifications: List<SocialNotification>,
+    unreadSocialNotificationsCount: Int,
+    forumNotificationsTrigger: Int,
     onOpenConversation: (conversationId: Long, highlightMessageId: Long?) -> Unit,
+    onOpenFriendChat: (UserProfileModel) -> Unit,
+    onOpenSharedChat: (String) -> Unit,
     onStartNewChat: (AiProfileEntity) -> Unit,
     onCreateGroupClick: () -> Unit,
     onOpenNovelsClick: () -> Unit,
-    onOpenVirtualHomeClick: () -> Unit,
     onOpenUserProfile: () -> Unit,
     isDiariesSelected: Boolean = false,
     diariesSubtitle: String = "",
@@ -1246,14 +1834,30 @@ private fun HomeScaffold(
                         selected = currentTab == HomeTab.FORUM,
                         onClick = { onTabSelected(HomeTab.FORUM) },
                         icon = {
-                            Icon(
-                                imageVector = if (currentTab == HomeTab.FORUM) {
-                                    Icons.Rounded.Person
-                                } else {
-                                    Icons.Outlined.Person
-                                },
-                                contentDescription = stringResource(R.string.forum_title)
-                            )
+                            BadgedBox(
+                                badge = {
+                                    if (unreadSocialNotificationsCount > 0) {
+                                        Badge(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        ) {
+                                            Text(
+                                                text = if (unreadSocialNotificationsCount > 99) "99+" else unreadSocialNotificationsCount.toString(),
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (currentTab == HomeTab.FORUM) {
+                                        Icons.Rounded.Person
+                                    } else {
+                                        Icons.Outlined.Person
+                                    },
+                                    contentDescription = stringResource(R.string.forum_title)
+                                )
+                            }
                         },
                         label = {
                             Text(
@@ -1282,21 +1886,29 @@ private fun HomeScaffold(
                     InboxScreen(
                         conversations = conversations,
                         aiProfiles = aiProfiles,
+                        mutualFriends = mutualFriends,
+                        sharedChats = sharedChats,
                         selectedConversationId = selectedConversationId,
+                        selectedSharedChatId = selectedSharedChatId,
                         sendingConversationIds = sendingConversationIds,
                         sendingTargetPersonaByConvId = sendingTargetPersonaByConvId,
+                        sendingSharedChatIds = sendingSharedChatIds,
+                        sendingTargetPersonaBySharedChatId = sendingTargetPersonaBySharedChatId,
+                        myUid = myUid,
                         searchQuery = searchQuery,
                         apiConfig = apiConfig,
                         isOffline = isOffline,
                         nanoSupportState = nanoSupportState,
                         onSearchQueryChange = viewModel::updateSearchQuery,
                         onConversationClick = { convId -> onOpenConversation(convId, null) },
+                        onFriendClick = onOpenFriendChat,
+                        onSharedChatClick = onOpenSharedChat,
                         onNewChatClick = onStartNewChat,
                         onCreateGroupClick = onCreateGroupClick,
                         onOpenNovelsClick = onOpenNovelsClick,
-                        onOpenVirtualHomeClick = onOpenVirtualHomeClick,
                         onCustomizeProfileClick = { profile -> viewModel.openAiEditor(profile) },
                         onDeleteConversation = viewModel::deleteConversation,
+                        onDeleteSharedChat = viewModel::deleteSharedChat,
                         onOpenApiSettings = viewModel::openApiKeySheet,
                         onOpenThemeCustomizer = viewModel::openThemeSheet,
                         onOpenUserProfile = onOpenUserProfile,
@@ -1349,18 +1961,45 @@ private fun HomeScaffold(
                     val existingChatPersonaIds = remember(conversations) {
                         conversations.filter { !it.isGroup }.map { it.personaId }.toSet()
                     }
+                    val allMacros by viewModel.allMacros.collectAsStateWithLifecycle()
+                    val macroCategories by viewModel.macroCategories.collectAsStateWithLifecycle()
                     AssistantsScreen(
                         profiles = aiProfiles,
                         existingChatPersonaIds = existingChatPersonaIds,
+                        mutualFriendsCount = mutualFriends.size,
+                        allMacros = allMacros,
+                        macroCategories = macroCategories,
                         onCreateNewAi = { viewModel.openAiEditor(null) },
                         onCreateGroup = onCreateGroupClick,
                         onEditProfile = { profile -> viewModel.openAiEditor(profile) },
+                        onDeleteProfile = { profile -> viewModel.deleteAiProfile(profile.id) },
                         onStartChatWithProfile = onStartNewChat,
-                        onCallProfile = { profile -> viewModel.requestCall(profile, null) }
+                        onCallProfile = { profile -> viewModel.requestCall(profile, null) },
+                        onOpenMacroPermissions = viewModel::openMacroPermissionsDialog,
+                        onSaveMacro = viewModel::saveMacro,
+                        onToggleMacro = viewModel::setMacroEnabled,
+                        onDeleteMacro = viewModel::deleteMacro,
+                        onTestMacro = viewModel::testMacroTrigger,
+                        onMoveMacroCategory = viewModel::moveMacroToCategory,
+                        onUpdateGlobalAssignments = viewModel::updateGlobalMacroAssignments,
+                        onCloneMacroToPersonas = viewModel::cloneMacroToPersonas,
+                        onPromoteMacroToGlobal = viewModel::promoteMacroToGlobal,
+                        onAddMacroCategory = viewModel::addMacroCategory,
+                        onRenameMacroCategory = viewModel::renameMacroCategory,
+                        onDeleteMacroCategory = viewModel::deleteMacroCategory
                     )
                 }
                 HomeTab.FORUM -> {
-                    ForumScreen(currentConfig = apiConfig)
+                    ForumScreen(
+                        currentConfig = apiConfig,
+                        socialNotifications = socialNotifications,
+                        unreadNotificationsCount = unreadSocialNotificationsCount,
+                        openNotificationsTrigger = forumNotificationsTrigger,
+                        onMarkNotificationRead = viewModel::markSocialNotificationRead,
+                        onMarkAllNotificationsRead = viewModel::markAllSocialNotificationsRead,
+                        onOpenFriendChat = onOpenFriendChat,
+                        onOpenEditProfile = { viewModel.openUserProfileSheet() }
+                    )
                 }
             }
         }

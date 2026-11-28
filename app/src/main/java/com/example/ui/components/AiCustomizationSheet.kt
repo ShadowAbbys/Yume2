@@ -33,8 +33,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -81,6 +83,7 @@ import com.example.R
 import com.example.data.local.AiMacroEntity
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.AvatarPreset
+import com.example.data.local.MacroCategory
 import com.example.data.local.ResponseStyle
 import com.example.data.local.VoiceConfigMode
 import com.example.macro.MacroPermissionHelper
@@ -130,6 +133,8 @@ private val AvatarPresetsList = listOf(
 fun AiCustomizationSheet(
     initialProfile: AiProfileEntity?,
     macrosForProfile: List<AiMacroEntity>,
+    allMacros: List<AiMacroEntity> = emptyList(),
+    macroCategories: List<String> = MacroCategory.defaults,
     onDismiss: () -> Unit,
     onPickPhoto: suspend (Uri) -> String?,
     onSophisticateOpening: suspend (
@@ -140,17 +145,25 @@ fun AiCustomizationSheet(
     ) -> Result<String>,
     onSaveMacro: (
         existingId: Long?,
-        personaId: String,
+        personaId: String?,
         title: String,
         targetPackage: String,
         targetAppName: String,
         triggerContext: String,
         cooldownMinutes: Int,
-        isEnabled: Boolean
+        isEnabled: Boolean,
+        isGlobal: Boolean,
+        category: String,
+        assignedPersonaIds: List<String>,
+        allowReply: Boolean,
+        maxReplyTurns: Int
     ) -> Unit,
     onToggleMacro: (Long, Boolean) -> Unit,
     onDeleteMacro: (Long) -> Unit,
-    onTestMacro: suspend (AiMacroEntity) -> Result<String>,
+    onTestMacro: suspend (AiMacroEntity, String?) -> Result<String>,
+    onToggleGlobalMacroLink: (Long, String, Boolean) -> Unit = { _, _, _ -> },
+    onCloneGlobalMacroToPersona: (Long, String) -> Unit = { _, _ -> },
+    onCreateMacroCategory: (String) -> Unit = {},
     onRequestMacroPermissions: () -> Unit,
     onSave: (
         existingId: String?,
@@ -232,6 +245,7 @@ fun AiCustomizationSheet(
         mutableStateListOf<ChatViewModel.PendingMacroDraft>()
     }
     var showMacroEditor by remember { mutableStateOf(false) }
+    var showGlobalMacroPicker by remember { mutableStateOf(false) }
     var editingPersistedMacro by remember { mutableStateOf<AiMacroEntity?>(null) }
     var editingDraftIndex by remember { mutableStateOf<Int?>(null) }
     var testingMacroId by remember { mutableStateOf<Long?>(null) }
@@ -262,6 +276,8 @@ fun AiCustomizationSheet(
             }
         }
     }
+
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -912,21 +928,37 @@ fun AiCustomizationSheet(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                    TextButton(
-                        onClick = {
-                            editingPersistedMacro = null
-                            editingDraftIndex = null
-                            showMacroEditor = true
-                        },
-                        modifier = Modifier.testTag("add_ai_macro_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.macro_add_button))
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (initialProfile != null) {
+                            TextButton(
+                                onClick = { showGlobalMacroPicker = true },
+                                modifier = Modifier.testTag("reuse_global_macro_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Public,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(stringResource(R.string.macros_import_from_global))
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                editingPersistedMacro = null
+                                editingDraftIndex = null
+                                showMacroEditor = true
+                            },
+                            modifier = Modifier.testTag("add_ai_macro_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.macro_add_button))
+                        }
                     }
                 }
 
@@ -1022,11 +1054,53 @@ fun AiCustomizationSheet(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
-                                                Text(
-                                                    text = "${macro.targetAppName} • cada ${macro.cooldownMinutes} min",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "${macro.targetAppName} • cada ${macro.cooldownMinutes} min",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = MaterialTheme.colorScheme.surface
+                                                    ) {
+                                                        Text(
+                                                            text = MacroCategory.normalize(macro.category),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                    if (macro.isGlobal) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = MaterialTheme.colorScheme.primaryContainer
+                                                        ) {
+                                                            Text(
+                                                                text = stringResource(R.string.macros_global_badge),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (macro.allowReply) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.8f)
+                                                        ) {
+                                                            Text(
+                                                                text = if (macro.maxReplyTurns == 1) "1 respuesta" else "${macro.maxReplyTurns} respuestas",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                             Switch(
                                                 checked = macro.isEnabled,
@@ -1056,7 +1130,7 @@ fun AiCustomizationSheet(
                                                         testingMacroId = macro.id
                                                         macroTestFeedback = null
                                                         scope.launch {
-                                                            val res = onTestMacro(macro)
+                                                            val res = onTestMacro(macro, initialProfile.id)
                                                             testingMacroId = null
                                                             macroTestFeedback = res.fold(
                                                                 onSuccess = { macro.id to "Enviado: $it" },
@@ -1102,7 +1176,13 @@ fun AiCustomizationSheet(
                                                     )
                                                 }
                                                 IconButton(
-                                                    onClick = { onDeleteMacro(macro.id) }
+                                                    onClick = {
+                                                        if (macro.isGlobal) {
+                                                            onToggleGlobalMacroLink(macro.id, initialProfile.id, false)
+                                                        } else {
+                                                            onDeleteMacro(macro.id)
+                                                        }
+                                                    }
                                                 ) {
                                                     Icon(
                                                         imageVector = Icons.Rounded.DeleteOutline,
@@ -1233,9 +1313,9 @@ fun AiCustomizationSheet(
                 Text(stringResource(R.string.save))
             }
 
-            if (initialProfile != null && !initialProfile.isBuiltIn) {
+            if (initialProfile != null) {
                 TextButton(
-                    onClick = { onDeleteProfile(initialProfile.id) },
+                    onClick = { showDeleteConfirm = true },
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .testTag("delete_ai_profile_button")
@@ -1256,6 +1336,53 @@ fun AiCustomizationSheet(
         }
     }
 
+    if (showDeleteConfirm && initialProfile != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(stringResource(R.string.delete_ai_confirm_title)) },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.delete_ai_confirm_body,
+                        initialProfile.displayName()
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        previewVoiceEngine.stopSpeaking()
+                        onDeleteProfile(initialProfile.id)
+                    },
+                    modifier = Modifier.testTag("confirm_delete_ai_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showGlobalMacroPicker && initialProfile != null) {
+        GlobalMacroPickerDialog(
+            targetPersona = initialProfile,
+            allMacros = allMacros,
+            categories = macroCategories,
+            onToggleLinkGlobal = onToggleGlobalMacroLink,
+            onCloneToPersona = onCloneGlobalMacroToPersona,
+            onTestMacro = { macro, pid -> onTestMacro(macro, pid) },
+            onDismiss = { showGlobalMacroPicker = false }
+        )
+    }
+
     if (showMacroEditor) {
         val draftToEdit = editingDraftIndex?.let { idx -> pendingDraftMacros.getOrNull(idx) }
         val persistedToEdit = editingPersistedMacro
@@ -1273,32 +1400,52 @@ fun AiCustomizationSheet(
             initialCooldownMinutes = persistedToEdit?.cooldownMinutes
                 ?: draftToEdit?.cooldownMinutes
                 ?: 5,
+            availableCategories = macroCategories,
+            initialCategory = persistedToEdit?.category
+                ?: draftToEdit?.category
+                ?: MacroCategory.GENERAL,
+            showScopeControls = false,
+            initialIsGlobal = persistedToEdit?.isGlobal ?: false,
+            initialPersonaId = initialProfile?.id,
+            initialAssignedPersonaIds = persistedToEdit?.parsedAssignedPersonaIds().orEmpty(),
             isEditing = persistedToEdit != null || draftToEdit != null,
+            initialAllowReply = persistedToEdit?.allowReply ?: draftToEdit?.allowReply ?: true,
+            initialMaxReplyTurns = persistedToEdit?.maxReplyTurns ?: draftToEdit?.maxReplyTurns ?: 1,
+            onCreateCategory = onCreateMacroCategory,
             onDismiss = {
                 showMacroEditor = false
                 editingPersistedMacro = null
                 editingDraftIndex = null
             },
-            onConfirm = { macroTitle, pkg, appName, triggerCtx, cooldown ->
+            onConfirm = { result ->
                 if (initialProfile != null) {
+                    val keepGlobal = persistedToEdit?.isGlobal == true
                     onSaveMacro(
                         persistedToEdit?.id,
-                        initialProfile.id,
-                        macroTitle,
-                        pkg,
-                        appName,
-                        triggerCtx,
-                        cooldown,
-                        persistedToEdit?.isEnabled ?: true
+                        if (keepGlobal) null else initialProfile.id,
+                        result.title,
+                        result.targetPackage,
+                        result.targetAppName,
+                        result.triggerContext,
+                        result.cooldownMinutes,
+                        persistedToEdit?.isEnabled ?: true,
+                        keepGlobal,
+                        result.category,
+                        persistedToEdit?.parsedAssignedPersonaIds().orEmpty(),
+                        result.allowReply,
+                        result.maxReplyTurns
                     )
                 } else {
                     val draft = ChatViewModel.PendingMacroDraft(
-                        title = macroTitle,
-                        targetPackage = pkg,
-                        targetAppName = appName,
-                        triggerContext = triggerCtx,
-                        cooldownMinutes = cooldown,
-                        isEnabled = true
+                        title = result.title,
+                        targetPackage = result.targetPackage,
+                        targetAppName = result.targetAppName,
+                        triggerContext = result.triggerContext,
+                        cooldownMinutes = result.cooldownMinutes,
+                        isEnabled = true,
+                        category = result.category,
+                        allowReply = result.allowReply,
+                        maxReplyTurns = result.maxReplyTurns
                     )
                     val idx = editingDraftIndex
                     if (idx != null && idx in pendingDraftMacros.indices) {

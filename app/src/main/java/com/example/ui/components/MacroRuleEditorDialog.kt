@@ -25,10 +25,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Label
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -44,9 +48,12 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.Switch
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -63,11 +70,27 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.AiProfileEntity
+import com.example.data.local.MacroCategory
 import com.example.macro.InstalledAppOption
 import com.example.macro.MacroPermissionHelper
 import com.example.ui.theme.NexoThemeTokens
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+data class MacroEditorResult(
+    val title: String,
+    val targetPackage: String,
+    val targetAppName: String,
+    val triggerContext: String,
+    val cooldownMinutes: Int,
+    val category: String,
+    val isGlobal: Boolean,
+    val personaId: String?,
+    val assignedPersonaIds: List<String>,
+    val allowReply: Boolean = true,
+    val maxReplyTurns: Int = 1
+)
 
 private val MacroContextPresets = listOf(
     "Comenta en personaje qué está haciendo en esta app con humor o curiosidad.",
@@ -85,15 +108,19 @@ fun MacroRuleEditorDialog(
     initialAppName: String = "Discord",
     initialContext: String = MacroContextPresets.first(),
     initialCooldownMinutes: Int = 5,
+    availableCategories: List<String> = MacroCategory.defaults,
+    initialCategory: String = MacroCategory.GENERAL,
+    showScopeControls: Boolean = false,
+    initialIsGlobal: Boolean = false,
+    initialPersonaId: String? = null,
+    initialAssignedPersonaIds: List<String> = emptyList(),
+    allProfiles: List<AiProfileEntity> = emptyList(),
     isEditing: Boolean = false,
+    initialAllowReply: Boolean = true,
+    initialMaxReplyTurns: Int = 1,
+    onCreateCategory: (String) -> Unit = {},
     onDismiss: () -> Unit,
-    onConfirm: (
-        title: String,
-        targetPackage: String,
-        targetAppName: String,
-        triggerContext: String,
-        cooldownMinutes: Int
-    ) -> Unit
+    onConfirm: (MacroEditorResult) -> Unit
 ) {
     val context = LocalContext.current
     val extended = NexoThemeTokens.colors
@@ -105,6 +132,7 @@ fun MacroRuleEditorDialog(
     }
 
     var showAppPicker by remember { mutableStateOf(false) }
+    var showCreateCategoryDialog by remember { mutableStateOf(false) }
     var targetPackage by remember { mutableStateOf(initialPackage) }
     var targetAppName by remember { mutableStateOf(initialAppName) }
     var title by remember {
@@ -114,6 +142,24 @@ fun MacroRuleEditorDialog(
     }
     var triggerContext by remember { mutableStateOf(initialContext) }
     var cooldownMinutes by remember { mutableIntStateOf(initialCooldownMinutes) }
+    var selectedCategory by remember { mutableStateOf(MacroCategory.normalize(initialCategory)) }
+    val localCategories = remember(availableCategories) {
+        mutableStateListOf<String>().apply {
+            addAll(availableCategories.distinct())
+        }
+    }
+    var isGlobal by remember { mutableStateOf(initialIsGlobal) }
+    var applyToAllChats by remember {
+        mutableStateOf(initialIsGlobal && initialAssignedPersonaIds.isEmpty())
+    }
+    var selectedPersonaId by remember {
+        mutableStateOf(initialPersonaId ?: allProfiles.firstOrNull()?.id)
+    }
+    val selectedGlobalPersonas = remember(initialAssignedPersonaIds) {
+        mutableStateListOf<String>().apply { addAll(initialAssignedPersonaIds) }
+    }
+    var allowReply by remember { mutableStateOf(initialAllowReply) }
+    var maxReplyTurns by remember { mutableIntStateOf(initialMaxReplyTurns.coerceIn(1, 5)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -293,6 +339,152 @@ fun MacroRuleEditorDialog(
                 )
 
                 Text(
+                    text = stringResource(R.string.macros_category_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    localCategories.forEach { cat ->
+                        FilterChip(
+                            selected = selectedCategory.equals(cat, ignoreCase = true),
+                            onClick = { selectedCategory = cat },
+                            leadingIcon = if (selectedCategory.equals(cat, ignoreCase = true)) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            } else {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Label,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            },
+                            label = { Text(cat, maxLines = 1) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier.testTag("macro_editor_cat_$cat")
+                        )
+                    }
+                    FilterChip(
+                        selected = false,
+                        onClick = { showCreateCategoryDialog = true },
+                        label = { Text(stringResource(R.string.macros_category_add)) },
+                        modifier = Modifier.testTag("macro_editor_add_category")
+                    )
+                }
+
+                if (showScopeControls) {
+                    Text(
+                        text = stringResource(R.string.macros_scope_label),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = isGlobal,
+                            onClick = { isGlobal = true },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Public,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(stringResource(R.string.macros_scope_global_option)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier.testTag("macro_scope_global_chip")
+                        )
+                        if (allProfiles.isNotEmpty()) {
+                            FilterChip(
+                                selected = !isGlobal,
+                                onClick = { isGlobal = false },
+                                label = { Text(stringResource(R.string.macros_scope_character_option)) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.testTag("macro_scope_character_chip")
+                            )
+                        }
+                    }
+
+                    if (isGlobal && allProfiles.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = applyToAllChats,
+                                onClick = { applyToAllChats = true },
+                                label = { Text(stringResource(R.string.macros_scope_all_chats)) },
+                                modifier = Modifier.testTag("macro_scope_all_chats_chip")
+                            )
+                            FilterChip(
+                                selected = !applyToAllChats,
+                                onClick = { applyToAllChats = false },
+                                label = { Text(stringResource(R.string.macros_scope_selected_chats)) },
+                                modifier = Modifier.testTag("macro_scope_selected_chats_chip")
+                            )
+                        }
+                        if (!applyToAllChats) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                allProfiles.forEach { profile ->
+                                    val chosen = selectedGlobalPersonas.contains(profile.id)
+                                    FilterChip(
+                                        selected = chosen,
+                                        onClick = {
+                                            if (chosen) {
+                                                selectedGlobalPersonas.remove(profile.id)
+                                            } else {
+                                                selectedGlobalPersonas.add(profile.id)
+                                            }
+                                        },
+                                        label = { Text(profile.displayName(), maxLines = 1) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    } else if (!isGlobal && allProfiles.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            allProfiles.forEach { profile ->
+                                FilterChip(
+                                    selected = selectedPersonaId == profile.id,
+                                    onClick = { selectedPersonaId = profile.id },
+                                    label = { Text(profile.displayName(), maxLines = 1) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Text(
                     text = stringResource(R.string.macro_cooldown_label),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurface
@@ -315,20 +507,104 @@ fun MacroRuleEditorDialog(
                         )
                     }
                 }
+
+                // Notification Reply Settings
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.macro_allow_reply_label),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = stringResource(R.string.macro_allow_reply_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = allowReply,
+                                onCheckedChange = { allowReply = it },
+                                modifier = Modifier.testTag("macro_allow_reply_switch")
+                            )
+                        }
+
+                        if (allowReply) {
+                            Text(
+                                text = stringResource(R.string.macro_max_reply_turns_label),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(1, 2, 3, 5).forEach { turns ->
+                                    FilterChip(
+                                        selected = maxReplyTurns == turns,
+                                        onClick = { maxReplyTurns = turns },
+                                        label = {
+                                            Text(
+                                                text = if (turns == 1) "1 vez" else "$turns veces",
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                        ),
+                                        modifier = Modifier.testTag("macro_reply_turn_chip_$turns")
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = {
                     onConfirm(
-                        title.trim(),
-                        targetPackage.trim(),
-                        targetAppName.trim().ifBlank { targetPackage.trim() },
-                        triggerContext.trim(),
-                        cooldownMinutes
+                        MacroEditorResult(
+                            title = title.trim(),
+                            targetPackage = targetPackage.trim(),
+                            targetAppName = targetAppName.trim().ifBlank { targetPackage.trim() },
+                            triggerContext = triggerContext.trim(),
+                            cooldownMinutes = cooldownMinutes,
+                            category = selectedCategory,
+                            isGlobal = isGlobal,
+                            personaId = if (isGlobal) null else selectedPersonaId,
+                            assignedPersonaIds = if (isGlobal && !applyToAllChats) {
+                                selectedGlobalPersonas.toList()
+                            } else {
+                                emptyList()
+                            },
+                            allowReply = allowReply,
+                            maxReplyTurns = maxReplyTurns
+                        )
                     )
                 },
-                enabled = targetPackage.isNotBlank() && triggerContext.isNotBlank(),
+                enabled = targetPackage.isNotBlank() &&
+                    triggerContext.isNotBlank() &&
+                    (isGlobal || !showScopeControls || !selectedPersonaId.isNullOrBlank()),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary
                 ),
@@ -343,6 +619,23 @@ fun MacroRuleEditorDialog(
             }
         }
     )
+
+    if (showCreateCategoryDialog) {
+        CreateOrRenameCategoryDialog(
+            initialName = "",
+            isRename = false,
+            onDismiss = { showCreateCategoryDialog = false },
+            onConfirm = { newCat ->
+                val normalized = MacroCategory.normalize(newCat)
+                if (localCategories.none { it.equals(normalized, ignoreCase = true) }) {
+                    localCategories.add(normalized)
+                }
+                selectedCategory = normalized
+                onCreateCategory(normalized)
+                showCreateCategoryDialog = false
+            }
+        )
+    }
 
     if (showAppPicker) {
         PhoneAppPickerDialog(
@@ -619,7 +912,7 @@ private fun AppPickerRow(
 }
 
 @Composable
-private fun InstalledAppIcon(
+internal fun InstalledAppIcon(
     packageName: String,
     appName: String,
     size: Dp

@@ -79,7 +79,9 @@ object MacroNotificationHelper {
         macro: AiMacroEntity,
         profile: AiProfileEntity,
         messageText: String,
-        conversationId: Long?
+        conversationId: Long?,
+        currentReplyTurn: Int = 0,
+        canReply: Boolean = true
     ): Boolean {
         if (!MacroPermissionHelper.hasNotificationPermission(context)) {
             return false
@@ -94,7 +96,7 @@ object MacroNotificationHelper {
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            (macro.id.toInt() and 0x7FFF) + 1000,
+            (macro.id.toInt() and 0x7FFF) + 1000 + currentReplyTurn,
             tapIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -111,11 +113,38 @@ object MacroNotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
+        if (macro.allowReply && canReply && currentReplyTurn < macro.maxReplyTurns) {
+            val remoteInput = androidx.core.app.RemoteInput.Builder(MacroReplyReceiver.EXTRA_REPLY_TEXT)
+                .setLabel(context.getString(R.string.macro_reply_placeholder))
+                .build()
+
+            val replyIntent = Intent(context, MacroReplyReceiver::class.java).apply {
+                action = MacroReplyReceiver.ACTION_REPLY_MACRO
+                putExtra(MacroReplyReceiver.EXTRA_MACRO_ID, macro.id)
+                putExtra(MacroReplyReceiver.EXTRA_PERSONA_ID, profile.id)
+                putExtra(MacroReplyReceiver.EXTRA_REPLY_TURN, currentReplyTurn)
+            }
+            val replyPendingIntent = PendingIntent.getBroadcast(
+                context,
+                ((macro.id.toInt() and 0x7FFF) + 5000) + currentReplyTurn,
+                replyIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+            )
+
+            val action = NotificationCompat.Action.Builder(
+                android.R.drawable.ic_menu_send,
+                context.getString(R.string.macro_reply_action_label),
+                replyPendingIntent
+            ).addRemoteInput(remoteInput).build()
+
+            builder.addAction(action)
+        }
+
         if (largeIconBitmap != null) {
             builder.setLargeIcon(largeIconBitmap)
         }
 
-        val notifId = ((macro.id * 31L + System.currentTimeMillis() % 10000L).toInt())
+        val notifId = ((macro.id * 31L + currentReplyTurn * 997L + System.currentTimeMillis() % 1000L).toInt())
             .coerceAtLeast(100)
 
         return try {

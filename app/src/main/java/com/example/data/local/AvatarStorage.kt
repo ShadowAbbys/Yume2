@@ -18,6 +18,7 @@ import kotlin.math.roundToInt
 object AvatarStorage {
     private const val AVATAR_DIR = "ai_avatars"
     private const val CHAT_IMAGE_DIR = "chat_images"
+    private const val CHAT_WALLPAPER_DIR = "chat_wallpapers"
     private const val VIRTUAL_HOME_DIR = "virtual_home"
 
     suspend fun copyPickedVirtualHomePhoto(
@@ -163,6 +164,37 @@ object AvatarStorage {
         }
     }
 
+    suspend fun copyPickedChatWallpaperToInternal(
+        context: Context,
+        sourceUri: Uri,
+        maxDimension: Int = 2048
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val bitmap = decodeScaledBitmapFromUri(context, sourceUri, maxDimension)
+                ?: return@withContext null
+            try {
+                val dir = File(context.filesDir, CHAT_WALLPAPER_DIR).apply { mkdirs() }
+                val dest = File(dir, "wallpaper_${UUID.randomUUID()}.jpg")
+                dest.outputStream().use { out ->
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                dest.absolutePath
+            } finally {
+                bitmap.recycle()
+            }
+        }.getOrNull()
+    }
+
+    suspend fun deleteChatWallpaperIfOwned(path: String?) = withContext(Dispatchers.IO) {
+        if (path.isNullOrBlank()) return@withContext
+        runCatching {
+            val file = File(path)
+            if (file.exists() && file.parentFile?.name == CHAT_WALLPAPER_DIR) {
+                file.delete()
+            }
+        }
+    }
+
     fun encodeFileToSyncBase64(
         path: String?,
         maxDimension: Int = 360,
@@ -173,26 +205,33 @@ object AvatarStorage {
         val file = File(path)
         if (!file.exists()) return null
         var dim = maxDimension
-        while (dim >= 96) {
+        while (dim >= 64) {
             val bitmap = loadScaledBitmapForAi(path, dim) ?: return null
-            try {
-                if (preserveTransparencyPng) {
-                    val baos = ByteArrayOutputStream()
-                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
-                    val encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                    if (encoded.length <= maxChars) return encoded
-                } else {
-                    for (quality in listOf(82, 68, 52)) {
-                        val baos = ByteArrayOutputStream()
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-                        val encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                        if (encoded.length <= maxChars) return encoded
-                    }
-                }
-            } finally {
-                bitmap.recycle()
-            }
+            val encoded = compressBitmapToBase64(bitmap, maxChars, preserveTransparencyPng)
+            bitmap.recycle()
+            if (encoded != null) return encoded
             dim = (dim * 0.65f).roundToInt()
+        }
+        return null
+    }
+
+    private fun compressBitmapToBase64(
+        bitmap: Bitmap,
+        maxChars: Int,
+        preserveTransparencyPng: Boolean = false
+    ): String? {
+        if (preserveTransparencyPng) {
+            val baos = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, baos)
+            val encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+            if (encoded.length <= maxChars) return encoded
+        } else {
+            for (quality in listOf(84, 70, 56, 40)) {
+                val baos = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                val encoded = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+                if (encoded.length <= maxChars) return encoded
+            }
         }
         return null
     }
@@ -214,6 +253,89 @@ object AvatarStorage {
             dest.writeBytes(bytes)
             dest.absolutePath
         }.getOrNull()
+    }
+
+    fun encodeAvatarForCloudDataUri(
+        path: String?,
+        maxDimension: Int = 256,
+        maxChars: Int = 120_000
+    ): String? {
+        val clean = path?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        if (clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("https://", ignoreCase = true) ||
+            clean.startsWith("data:image/", ignoreCase = true)
+        ) {
+            return clean
+        }
+        val encoded = encodeFileToSyncBase64(
+            path = clean,
+            maxDimension = maxDimension,
+            maxChars = maxChars,
+            preserveTransparencyPng = false
+        ) ?: return null
+        return "data:image/jpeg;base64,$encoded"
+    }
+
+    suspend fun encodeAnyImageToCloudDataUri(
+        context: Context,
+        source: String?,
+        maxDimension: Int = 960,
+        maxChars: Int = 420_000
+    ): String? = withContext(Dispatchers.IO) {
+        val clean = source?.trim()?.takeIf { it.isNotBlank() } ?: return@withContext null
+        if (clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("https://", ignoreCase = true)
+        ) {
+            return@withContext if (clean.length <= maxChars + 64) clean else null
+        }
+        if (clean.startsWith("data:image/", ignoreCase = true)) {
+            if (clean.length <= maxChars + 64) return@withContext clean
+            val commaIdx = clean.indexOf(',')
+            if (commaIdx in 0 until clean.lastIndex) {
+                val rawBytes = runCatching {
+                    Base64.decode(clean.substring(commaIdx + 1), Base64.DEFAULT)
+                }.getOrNull()
+                if (rawBytes != null && rawBytes.isNotEmpty()) {
+                    var dim = maxDimension
+                    while (dim >= 64) {
+                        val decoded = runCatching {
+                            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                        }.getOrNull() ?: return@withContext null
+                        val scaled = scaleDownIfNeeded(decoded, dim)
+                        val encoded = compressBitmapToBase64(scaled, maxChars, preserveTransparencyPng = false)
+                        scaled.recycle()
+                        if (encoded != null) {
+                            return@withContext "data:image/jpeg;base64,$encoded"
+                        }
+                        dim = (dim * 0.70f).roundToInt()
+                    }
+                }
+            }
+            return@withContext null
+        }
+        if (clean.startsWith("content://", ignoreCase = true) ||
+            clean.startsWith("file://", ignoreCase = true)
+        ) {
+            val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return@withContext null
+            var dim = maxDimension
+            while (dim >= 96) {
+                val bitmap = runCatching {
+                    decodeScaledBitmapFromUri(context, uri, dim)
+                }.getOrNull() ?: return@withContext null
+                val encoded = compressBitmapToBase64(bitmap, maxChars, preserveTransparencyPng = false)
+                bitmap.recycle()
+                if (encoded != null) {
+                    return@withContext "data:image/jpeg;base64,$encoded"
+                }
+                dim = (dim * 0.70f).roundToInt()
+            }
+            return@withContext null
+        }
+        encodeAvatarForCloudDataUri(
+            path = clean,
+            maxDimension = maxDimension,
+            maxChars = maxChars
+        )
     }
 
     const val SYNC_DIR_AVATARS = AVATAR_DIR

@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -12,6 +13,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "nexo_prefs")
 
@@ -115,6 +117,11 @@ enum class ChatBackgroundStyle(val label: String) {
     DOTS("Puntos")
 }
 
+enum class ChatWallpaperScaleMode(val label: String) {
+    COVER("Llenar"),
+    CONTAIN("Ajustar")
+}
+
 data class ApiConfig(
     val apiKey: String = "",
     val provider: AiProvider = AiProvider.GEMINI,
@@ -124,7 +131,17 @@ data class ApiConfig(
     val themePalette: AppThemePalette = AppThemePalette.PASTEL_PINK,
     val bubbleShapeStyle: BubbleShapeStyle = BubbleShapeStyle.CLASSIC,
     val chatBackgroundStyle: ChatBackgroundStyle = ChatBackgroundStyle.CLEAN,
+    val chatWallpaperPath: String? = null,
+    val chatWallpaperOpacity: Float = 0.85f,
+    val chatWallpaperDim: Float = 0.20f,
+    val chatWallpaperBlurDp: Float = 0f,
+    val chatWallpaperScaleMode: ChatWallpaperScaleMode = ChatWallpaperScaleMode.COVER,
+    val chatBubbleOpacity: Float = 1.0f,
+    val chatTextScale: Float = 1.0f,
+    val customOutgoingBubbleColor: Long? = null,
+    val customIncomingBubbleColor: Long? = null,
     val userName: String = "",
+    val userUsername: String = "",
     val userAvatarPath: String? = null,
     val userAboutForAi: String = "",
     val macroOnboardingShown: Boolean = false,
@@ -145,6 +162,8 @@ data class ApiConfig(
     val accountEmail: String = "",
     val accountDisplayName: String = "",
     val accountPhotoUrl: String = "",
+    val deletedBuiltInPersonaIds: Set<String> = emptySet(),
+    val customMacroCategories: List<String> = emptyList(),
     val clientUpdatedAt: Long = 0L
 ) {
     val hasApiKey: Boolean
@@ -157,7 +176,10 @@ data class ApiConfig(
         get() = apiKey.isNotBlank() || provider == AiProvider.GEMINI_NANO
 
     val hasUserProfile: Boolean
-        get() = userName.isNotBlank() || !userAvatarPath.isNullOrBlank() || userAboutForAi.isNotBlank()
+        get() = userName.isNotBlank() ||
+            userUsername.isNotBlank() ||
+            !userAvatarPath.isNullOrBlank() ||
+            userAboutForAi.isNotBlank()
 
     companion object {
         const val DEFAULT_REMINDER_INTERVAL_HOURS = 12
@@ -176,7 +198,17 @@ class ApiConfigStore(private val context: Context) {
         val THEME_PALETTE = stringPreferencesKey("theme_palette")
         val BUBBLE_SHAPE = stringPreferencesKey("bubble_shape")
         val CHAT_BG_STYLE = stringPreferencesKey("chat_bg_style")
+        val CHAT_WALLPAPER_PATH = stringPreferencesKey("chat_wallpaper_path")
+        val CHAT_WALLPAPER_OPACITY = floatPreferencesKey("chat_wallpaper_opacity")
+        val CHAT_WALLPAPER_DIM = floatPreferencesKey("chat_wallpaper_dim")
+        val CHAT_WALLPAPER_BLUR_DP = floatPreferencesKey("chat_wallpaper_blur_dp")
+        val CHAT_WALLPAPER_SCALE_MODE = stringPreferencesKey("chat_wallpaper_scale_mode")
+        val CHAT_BUBBLE_OPACITY = floatPreferencesKey("chat_bubble_opacity")
+        val CHAT_TEXT_SCALE = floatPreferencesKey("chat_text_scale")
+        val CUSTOM_OUTGOING_BUBBLE_COLOR = longPreferencesKey("custom_outgoing_bubble_color")
+        val CUSTOM_INCOMING_BUBBLE_COLOR = longPreferencesKey("custom_incoming_bubble_color")
         val USER_NAME = stringPreferencesKey("user_name")
+        val USER_USERNAME = stringPreferencesKey("user_username")
         val USER_AVATAR_PATH = stringPreferencesKey("user_avatar_path")
         val USER_ABOUT_FOR_AI = stringPreferencesKey("user_about_for_ai")
         val MACRO_ONBOARDING_SHOWN = booleanPreferencesKey("macro_onboarding_shown")
@@ -198,6 +230,8 @@ class ApiConfigStore(private val context: Context) {
         val ACCOUNT_EMAIL = stringPreferencesKey("account_email")
         val ACCOUNT_DISPLAY_NAME = stringPreferencesKey("account_display_name")
         val ACCOUNT_PHOTO_URL = stringPreferencesKey("account_photo_url")
+        val DELETED_BUILT_IN_PERSONA_IDS = stringPreferencesKey("deleted_built_in_persona_ids")
+        val CUSTOM_MACRO_CATEGORIES = stringPreferencesKey("custom_macro_categories")
         val CONFIG_CLIENT_UPDATED_AT = longPreferencesKey("config_client_updated_at")
     }
 
@@ -221,6 +255,12 @@ class ApiConfigStore(private val context: Context) {
         val chatBgStyle = runCatching {
             ChatBackgroundStyle.valueOf(prefs[Keys.CHAT_BG_STYLE] ?: ChatBackgroundStyle.CLEAN.name)
         }.getOrDefault(ChatBackgroundStyle.CLEAN)
+
+        val wallpaperScaleMode = runCatching {
+            ChatWallpaperScaleMode.valueOf(
+                prefs[Keys.CHAT_WALLPAPER_SCALE_MODE] ?: ChatWallpaperScaleMode.COVER.name
+            )
+        }.getOrDefault(ChatWallpaperScaleMode.COVER)
 
         val savedInterval = prefs[Keys.CHAT_REMINDER_INTERVAL_HOURS]
             ?: ApiConfig.DEFAULT_REMINDER_INTERVAL_HOURS
@@ -250,7 +290,17 @@ class ApiConfigStore(private val context: Context) {
             themePalette = themePalette,
             bubbleShapeStyle = bubbleShape,
             chatBackgroundStyle = chatBgStyle,
+            chatWallpaperPath = prefs[Keys.CHAT_WALLPAPER_PATH]?.takeIf { it.isNotBlank() },
+            chatWallpaperOpacity = (prefs[Keys.CHAT_WALLPAPER_OPACITY] ?: 0.85f).coerceIn(0f, 1f),
+            chatWallpaperDim = (prefs[Keys.CHAT_WALLPAPER_DIM] ?: 0.20f).coerceIn(0f, 0.85f),
+            chatWallpaperBlurDp = (prefs[Keys.CHAT_WALLPAPER_BLUR_DP] ?: 0f).coerceIn(0f, 24f),
+            chatWallpaperScaleMode = wallpaperScaleMode,
+            chatBubbleOpacity = (prefs[Keys.CHAT_BUBBLE_OPACITY] ?: 1.0f).coerceIn(0.45f, 1f),
+            chatTextScale = (prefs[Keys.CHAT_TEXT_SCALE] ?: 1.0f).coerceIn(0.85f, 1.30f),
+            customOutgoingBubbleColor = prefs[Keys.CUSTOM_OUTGOING_BUBBLE_COLOR],
+            customIncomingBubbleColor = prefs[Keys.CUSTOM_INCOMING_BUBBLE_COLOR],
             userName = prefs[Keys.USER_NAME] ?: "",
+            userUsername = prefs[Keys.USER_USERNAME] ?: "",
             userAvatarPath = prefs[Keys.USER_AVATAR_PATH]?.takeIf { it.isNotBlank() },
             userAboutForAi = prefs[Keys.USER_ABOUT_FOR_AI] ?: "",
             macroOnboardingShown = prefs[Keys.MACRO_ONBOARDING_SHOWN] ?: false,
@@ -271,6 +321,12 @@ class ApiConfigStore(private val context: Context) {
             accountEmail = prefs[Keys.ACCOUNT_EMAIL] ?: "",
             accountDisplayName = prefs[Keys.ACCOUNT_DISPLAY_NAME] ?: "",
             accountPhotoUrl = prefs[Keys.ACCOUNT_PHOTO_URL] ?: "",
+            deletedBuiltInPersonaIds = (prefs[Keys.DELETED_BUILT_IN_PERSONA_IDS] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet(),
+            customMacroCategories = decodeStringList(prefs[Keys.CUSTOM_MACRO_CATEGORIES]),
             clientUpdatedAt = prefs[Keys.CONFIG_CLIENT_UPDATED_AT] ?: 0L
         )
     }
@@ -351,14 +407,112 @@ class ApiConfigStore(private val context: Context) {
         }
     }
 
+    suspend fun setChatWallpaperPath(path: String?) {
+        context.dataStore.edit { prefs ->
+            if (path.isNullOrBlank()) {
+                prefs.remove(Keys.CHAT_WALLPAPER_PATH)
+            } else {
+                prefs[Keys.CHAT_WALLPAPER_PATH] = path
+            }
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setChatWallpaperOpacity(opacity: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CHAT_WALLPAPER_OPACITY] = opacity.coerceIn(0f, 1f)
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setChatWallpaperDim(dim: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CHAT_WALLPAPER_DIM] = dim.coerceIn(0f, 0.85f)
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setChatWallpaperBlurDp(blurDp: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CHAT_WALLPAPER_BLUR_DP] = blurDp.coerceIn(0f, 24f)
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setChatWallpaperScaleMode(mode: ChatWallpaperScaleMode) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CHAT_WALLPAPER_SCALE_MODE] = mode.name
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setChatBubbleOpacity(opacity: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CHAT_BUBBLE_OPACITY] = opacity.coerceIn(0.45f, 1f)
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setChatTextScale(scale: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.CHAT_TEXT_SCALE] = scale.coerceIn(0.85f, 1.30f)
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setCustomOutgoingBubbleColor(argb: Long?) {
+        context.dataStore.edit { prefs ->
+            if (argb == null) {
+                prefs.remove(Keys.CUSTOM_OUTGOING_BUBBLE_COLOR)
+            } else {
+                prefs[Keys.CUSTOM_OUTGOING_BUBBLE_COLOR] = argb
+            }
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setCustomIncomingBubbleColor(argb: Long?) {
+        context.dataStore.edit { prefs ->
+            if (argb == null) {
+                prefs.remove(Keys.CUSTOM_INCOMING_BUBBLE_COLOR)
+            } else {
+                prefs[Keys.CUSTOM_INCOMING_BUBBLE_COLOR] = argb
+            }
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun resetAdvancedChatTheme() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(Keys.CHAT_WALLPAPER_PATH)
+            prefs.remove(Keys.CHAT_WALLPAPER_OPACITY)
+            prefs.remove(Keys.CHAT_WALLPAPER_DIM)
+            prefs.remove(Keys.CHAT_WALLPAPER_BLUR_DP)
+            prefs.remove(Keys.CHAT_WALLPAPER_SCALE_MODE)
+            prefs.remove(Keys.CHAT_BUBBLE_OPACITY)
+            prefs.remove(Keys.CHAT_TEXT_SCALE)
+            prefs.remove(Keys.CUSTOM_OUTGOING_BUBBLE_COLOR)
+            prefs.remove(Keys.CUSTOM_INCOMING_BUBBLE_COLOR)
+            prefs[Keys.CHAT_BG_STYLE] = ChatBackgroundStyle.CLEAN.name
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
     suspend fun saveUserProfile(
         name: String,
+        username: String = "",
         avatarPath: String?,
         bannerPath: String?,
         aboutForAi: String
     ) {
+        val cleanUsername = sanitizeUsername(username)
         context.dataStore.edit { prefs ->
             prefs[Keys.USER_NAME] = name.trim()
+            if (cleanUsername.isBlank()) {
+                prefs.remove(Keys.USER_USERNAME)
+            } else {
+                prefs[Keys.USER_USERNAME] = cleanUsername
+            }
             if (avatarPath.isNullOrBlank()) {
                 prefs.remove(Keys.USER_AVATAR_PATH)
             } else {
@@ -477,6 +631,21 @@ class ApiConfigStore(private val context: Context) {
         }
     }
 
+    suspend fun markBuiltInPersonaDeleted(personaId: String) {
+        val clean = personaId.trim()
+        if (clean.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = (prefs[Keys.DELETED_BUILT_IN_PERSONA_IDS] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            current.add(clean)
+            prefs[Keys.DELETED_BUILT_IN_PERSONA_IDS] = current.joinToString(",")
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
     suspend fun bumpClientUpdatedAt(timestampMillis: Long = System.currentTimeMillis()) {
         context.dataStore.edit { prefs ->
             prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = timestampMillis
@@ -504,7 +673,70 @@ class ApiConfigStore(private val context: Context) {
         }
     }
 
+    suspend fun addCustomMacroCategory(category: String) {
+        val clean = category.trim()
+        if (clean.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.CUSTOM_MACRO_CATEGORIES]).toMutableList()
+            if (current.none { it.equals(clean, ignoreCase = true) }) {
+                current.add(clean)
+                prefs[Keys.CUSTOM_MACRO_CATEGORIES] = encodeStringList(current)
+                prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    suspend fun renameCustomMacroCategory(oldCategory: String, newCategory: String) {
+        val cleanOld = oldCategory.trim()
+        val cleanNew = newCategory.trim()
+        if (cleanOld.isBlank() || cleanNew.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.CUSTOM_MACRO_CATEGORIES])
+                .map { if (it.equals(cleanOld, ignoreCase = true)) cleanNew else it }
+                .distinctBy { it.lowercase() }
+            prefs[Keys.CUSTOM_MACRO_CATEGORIES] = encodeStringList(current)
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun deleteCustomMacroCategory(category: String) {
+        val clean = category.trim()
+        if (clean.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.CUSTOM_MACRO_CATEGORIES])
+                .filterNot { it.equals(clean, ignoreCase = true) }
+            prefs[Keys.CUSTOM_MACRO_CATEGORIES] = encodeStringList(current)
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
     companion object {
+        private fun decodeStringList(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i).trim()
+                        if (item.isNotBlank()) add(item)
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        private fun encodeStringList(items: List<String>): String {
+            val arr = JSONArray()
+            items.distinct().forEach { arr.put(it) }
+            return arr.toString()
+        }
+
+        fun sanitizeUsername(raw: String): String =
+            raw.trim()
+                .removePrefix("@")
+                .replace(Regex("\\s+"), "_")
+                .filter { it.isLetterOrDigit() || it == '_' || it == '.' || it == '-' }
+                .take(24)
+
         fun detectProviderFromKey(key: String): AiProvider? {
             val trimmed = key.trim()
             return when {

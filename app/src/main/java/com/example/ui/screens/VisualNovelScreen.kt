@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -120,6 +122,8 @@ fun VisualNovelScreen(
     onOpenUserProfile: () -> Unit,
     onOpenApiSettings: () -> Unit,
     onOpenThemeCustomizer: () -> Unit,
+    onOpenAiConsole: () -> Unit = {},
+    onDeleteChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val profile = activeProfile ?: DefaultAiProfiles.defaults.firstOrNull {
@@ -129,6 +133,7 @@ fun VisualNovelScreen(
 
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showRestartConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
 
     BackHandler(enabled = showBackButton) {
@@ -390,12 +395,41 @@ fun VisualNovelScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text(stringResource(R.string.ai_console_menu_item)) },
+                                leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenAiConsole()
+                                },
+                                modifier = Modifier.testTag("vn_menu_ai_console")
+                            )
+                            DropdownMenuItem(
                                 text = { Text(stringResource(R.string.api_settings_title)) },
                                 leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
                                 onClick = {
                                     showOverflowMenu = false
                                     onOpenApiSettings()
                                 }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = stringResource(R.string.delete_chat),
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showDeleteConfirm = true
+                                },
+                                modifier = Modifier.testTag("vn_menu_delete_chat")
                             )
                         }
                     }
@@ -824,6 +858,33 @@ fun VisualNovelScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showRestartConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text(stringResource(R.string.delete_chat_confirm_title)) },
+            text = { Text(stringResource(R.string.delete_chat_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDeleteChat()
+                    },
+                    modifier = Modifier.testTag("vn_confirm_delete_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             }

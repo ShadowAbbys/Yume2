@@ -37,7 +37,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GroupAdd
-import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
@@ -75,6 +74,8 @@ import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.ConversationEntity
+import com.example.data.local.SharedChatRoom
+import com.example.data.local.UserProfileModel
 import com.example.data.preferences.ApiConfig
 import com.example.data.remote.NanoSupportState
 import com.example.data.repository.DefaultAiProfiles
@@ -92,21 +93,29 @@ import java.util.Locale
 fun InboxScreen(
     conversations: List<ConversationEntity>,
     aiProfiles: List<AiProfileEntity>,
+    mutualFriends: List<UserProfileModel> = emptyList(),
+    sharedChats: List<SharedChatRoom> = emptyList(),
     selectedConversationId: Long?,
+    selectedSharedChatId: String? = null,
     sendingConversationIds: Set<Long>,
     sendingTargetPersonaByConvId: Map<Long, String>,
+    sendingSharedChatIds: Set<String> = emptySet(),
+    sendingTargetPersonaBySharedChatId: Map<String, String> = emptyMap(),
+    myUid: String = "",
     searchQuery: String,
     apiConfig: ApiConfig,
     isOffline: Boolean = false,
     nanoSupportState: NanoSupportState = NanoSupportState.Checking,
     onSearchQueryChange: (String) -> Unit,
     onConversationClick: (Long) -> Unit,
+    onFriendClick: (UserProfileModel) -> Unit = {},
+    onSharedChatClick: (String) -> Unit = {},
     onNewChatClick: (AiProfileEntity) -> Unit,
     onCreateGroupClick: () -> Unit,
     onOpenNovelsClick: () -> Unit = {},
-    onOpenVirtualHomeClick: () -> Unit = {},
     onCustomizeProfileClick: (AiProfileEntity?) -> Unit,
     onDeleteConversation: (Long) -> Unit,
+    onDeleteSharedChat: (String) -> Unit = {},
     onOpenApiSettings: () -> Unit,
     onOpenThemeCustomizer: () -> Unit,
     onOpenUserProfile: () -> Unit,
@@ -119,8 +128,10 @@ fun InboxScreen(
 ) {
     val extended = NexoThemeTokens.colors
     var conversationToDelete by remember { mutableStateOf<ConversationEntity?>(null) }
+    var sharedChatToDelete by remember { mutableStateOf<SharedChatRoom?>(null) }
     var showNicknamesDialog by remember { mutableStateOf(false) }
     val profilesById = remember(aiProfiles) { aiProfiles.associateBy { it.id } }
+    val mutualFriendsById = remember(mutualFriends) { mutualFriends.associateBy { it.userId } }
     val defaultProfile = aiProfiles.firstOrNull() ?: DefaultAiProfiles.defaults.first()
 
     Column(
@@ -151,6 +162,7 @@ fun InboxScreen(
                 ) {
                     UserAvatar(
                         avatarPath = apiConfig.userAvatarPath,
+                        photoUrl = apiConfig.accountPhotoUrl.takeIf { it.isNotBlank() },
                         userName = apiConfig.userName,
                         size = 34.dp
                     )
@@ -428,40 +440,42 @@ fun InboxScreen(
                 }
             }
 
-            item(key = "virtual_home_tile") {
+            items(mutualFriends, key = { "friend_${it.userId}" }) { friend ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenVirtualHomeClick)
+                        .clickable { onFriendClick(friend) }
                         .padding(horizontal = 6.dp, vertical = 4.dp)
-                        .testTag("inbox_virtual_home_tile")
+                        .testTag("friend_quick_start_${friend.userId}")
                 ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f))
-                            .border(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
-                                shape = CircleShape
-                            )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Home,
-                            contentDescription = stringResource(R.string.virtual_home_tile),
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(23.dp)
+                    Box {
+                        UserAvatar(
+                            avatarPath = friend.photoUrl,
+                            photoUrl = friend.photoUrl,
+                            userName = friend.displayName,
+                            size = 54.dp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                                .border(
+                                    width = 2.dp,
+                                    color = MaterialTheme.colorScheme.background,
+                                    shape = CircleShape
+                                )
                         )
                     }
                     Text(
-                        text = stringResource(R.string.virtual_home_tile),
+                        text = friend.displayName.ifBlank { stringResource(R.string.friend_badge) },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -605,8 +619,26 @@ fun InboxScreen(
         val showDiariesEntry = trimmedSearch.isBlank() ||
             diariesTitle.contains(trimmedSearch, ignoreCase = true) ||
             diariesPreviewText.contains(trimmedSearch, ignoreCase = true)
+        val activeDirectChatIds = remember(sharedChats) {
+            sharedChats.filter { !it.isGroup }.map { it.chatId }.toSet()
+        }
+        val friendsWithoutActiveChat = remember(mutualFriends, activeDirectChatIds, myUid, trimmedSearch) {
+            if (myUid.isBlank()) emptyList()
+            else mutualFriends.filter { friend ->
+                val dmId = SharedChatRoom.directChatIdFor(myUid, friend.userId)
+                !activeDirectChatIds.contains(dmId) && (
+                    trimmedSearch.isBlank() ||
+                        friend.displayName.contains(trimmedSearch, ignoreCase = true)
+                )
+            }
+        }
+        val unifiedRows = remember(conversations, sharedChats) {
+            (conversations.map { InboxRowItem.LocalChat(it) } +
+                sharedChats.map { InboxRowItem.SharedRoom(it) })
+                .sortedByDescending { it.updatedAt }
+        }
 
-        if (conversations.isEmpty() && !showDiariesEntry) {
+        if (conversations.isEmpty() && sharedChats.isEmpty() && friendsWithoutActiveChat.isEmpty() && !showDiariesEntry) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -741,7 +773,7 @@ fun InboxScreen(
                     }
                 }
 
-                if (conversations.isEmpty()) {
+                if (conversations.isEmpty() && sharedChats.isEmpty() && friendsWithoutActiveChat.isEmpty()) {
                     item(key = "empty_conversations_callout") {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -789,16 +821,7 @@ fun InboxScreen(
                     }
                 }
 
-                items(conversations, key = { it.id }) { conversation ->
-                    val isSelected = selectedConversationId == conversation.id
-                    val profile = profilesById[conversation.personaId]
-                    val groupParticipants = remember(conversation.participantIds, profilesById) {
-                        if (conversation.isGroup) {
-                            conversation.parsedParticipantIds().mapNotNull { profilesById[it] }
-                        } else {
-                            emptyList()
-                        }
-                    }
+                items(friendsWithoutActiveChat, key = { "friend_dm_${it.userId}" }) { friend ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -806,186 +829,431 @@ fun InboxScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 2.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                } else {
-                                    MaterialTheme.colorScheme.background
-                                }
-                            )
-                            .combinedClickable(
-                                onClick = { onConversationClick(conversation.id) },
-                                onLongClick = { conversationToDelete = conversation }
-                            )
+                            .background(MaterialTheme.colorScheme.background)
+                            .clickable { onFriendClick(friend) }
                             .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("conversation_item_${conversation.id}")
+                            .testTag("friend_inbox_item_${friend.userId}")
                     ) {
-                        if (conversation.isGroup) {
-                            GroupAvatar(
-                                participants = groupParticipants,
-                                size = 54.dp
-                            )
-                        } else {
-                            PersonaAvatar(
-                                profile = profile,
-                                fallbackPersonaId = conversation.personaId,
-                                size = 54.dp,
-                                showOnlineDot = true
-                            )
-                        }
-
+                        UserAvatar(
+                            avatarPath = friend.photoUrl,
+                            photoUrl = friend.photoUrl,
+                            userName = friend.displayName,
+                            size = 54.dp
+                        )
                         Column(
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier.weight(1f)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.weight(1f)
+                                Text(
+                                    text = friend.displayName.ifBlank { stringResource(R.string.friend_badge) },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.secondaryContainer
                                 ) {
                                     Text(
-                                        text = conversation.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onBackground,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
+                                        text = stringResource(R.string.mutual_friends_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                     )
-                                    if (!conversation.isGroup && profile != null &&
-                                        profile.nickname.isNotBlank() &&
-                                        conversation.title != profile.displayName()
-                                    ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                                        ) {
-                                            Text(
-                                                text = profile.displayName(),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(
-                                                    horizontal = 7.dp,
-                                                    vertical = 2.dp
-                                                )
-                                            )
-                                        }
-                                    }
-                                    if (conversation.isGroup) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.primaryContainer
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.group_badge),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(
-                                                    horizontal = 7.dp,
-                                                    vertical = 2.dp
-                                                )
-                                            )
-                                        }
-                                    }
-                                    if (conversation.isVisualNovel) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.tertiaryContainer
-                                        ) {
-                                            Text(
-                                                text = stringResource(R.string.vn_badge),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.tertiary,
-                                                modifier = Modifier.padding(
-                                                    horizontal = 7.dp,
-                                                    vertical = 2.dp
-                                                )
-                                            )
-                                        }
-                                    }
-                                    if (conversation.isOfflineOnly) {
-                                        val isTemp = conversation.id < 0L
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = if (isTemp) {
-                                                extended.warningAccent.copy(alpha = 0.14f)
-                                            } else {
-                                                extended.onlineDot.copy(alpha = 0.14f)
-                                            }
-                                        ) {
-                                            Text(
-                                                text = stringResource(
-                                                    if (isTemp) {
-                                                        R.string.offline_temp_badge
-                                                    } else {
-                                                        R.string.offline_only_badge
-                                                    }
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isTemp) {
-                                                    extended.warningAccent
-                                                } else {
-                                                    extended.onlineDot
-                                                },
-                                                modifier = Modifier.padding(
-                                                    horizontal = 7.dp,
-                                                    vertical = 2.dp
-                                                )
-                                            )
-                                        }
-                                    }
                                 }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = formatRelativeTimestamp(conversation.updatedAt),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            val isTyping = sendingConversationIds.contains(conversation.id)
-                            val typingAiName = sendingTargetPersonaByConvId[conversation.id]?.let {
-                                profilesById[it]?.displayName()
                             }
                             Text(
-                                text = when {
-                                    isTyping && !typingAiName.isNullOrBlank() ->
-                                        stringResource(R.string.group_typing_status, typingAiName)
-                                    isTyping -> stringResource(R.string.typing_status)
-                                    else -> conversation.lastMessagePreview.ifBlank {
-                                        profile?.tagline ?: conversation.personaTagline
-                                    }
-                                },
+                                text = stringResource(R.string.friend_chat_start_hint),
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (isTyping) FontWeight.Medium else FontWeight.Normal,
-                                color = if (isTyping) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+                }
 
-                        IconButton(
-                            onClick = { conversationToDelete = conversation },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("delete_conversation_${conversation.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = stringResource(R.string.delete_chat),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                modifier = Modifier.size(19.dp)
-                            )
+                items(unifiedRows, key = { it.rowKey }) { rowItem ->
+                    when (rowItem) {
+                        is InboxRowItem.SharedRoom -> {
+                            val room = rowItem.room
+                            val isSelected = selectedSharedChatId == room.chatId
+                            val otherMember = remember(room, myUid) { room.otherMember(myUid) }
+                            val liveFriend = remember(otherMember, mutualFriendsById) {
+                                otherMember?.uid?.let { mutualFriendsById[it] }
+                            }
+                            val resolvedOtherPhoto = liveFriend?.photoUrl?.takeIf { it.isNotBlank() }
+                                ?: otherMember?.photoUrl
+                            val title = remember(room, myUid, liveFriend) {
+                                if (!room.isGroup && liveFriend != null && liveFriend.displayName.isNotBlank()) {
+                                    liveFriend.displayName
+                                } else {
+                                    room.displayTitle(myUid)
+                                }
+                            }
+                            val roomAis = remember(room.aiParticipants, profilesById) {
+                                room.aiParticipants.map { snap ->
+                                    profilesById[snap.id] ?: snap.toAiProfileEntity()
+                                }
+                            }
+                            val friendGroupAvatars = remember(room.isGroup, room.memberUids, room.members, mutualFriendsById, myUid) {
+                                if (!room.isGroup) emptyList()
+                                else room.memberUids.filter { it != myUid }.map { uid ->
+                                    val live = mutualFriendsById[uid]
+                                    if (live != null) {
+                                        live.toFriendAiProfile()
+                                    } else {
+                                        val member = room.members[uid]
+                                        UserProfileModel(
+                                            userId = uid,
+                                            displayName = member?.displayName ?: "Amigo",
+                                            photoUrl = member?.photoUrl
+                                        ).toFriendAiProfile()
+                                    }
+                                }
+                            }
+                            val isTypingAi = sendingSharedChatIds.contains(room.chatId)
+                            val typingAiName = sendingTargetPersonaBySharedChatId[room.chatId]?.let { tid ->
+                                roomAis.firstOrNull { it.id == tid }?.displayName()
+                                    ?: profilesById[tid]?.displayName()
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (isSelected) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                        } else {
+                                            MaterialTheme.colorScheme.background
+                                        }
+                                    )
+                                    .combinedClickable(
+                                        onClick = { onSharedChatClick(room.chatId) },
+                                        onLongClick = { sharedChatToDelete = room }
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("shared_chat_item_${room.chatId}")
+                            ) {
+                                if (room.isGroup && roomAis.isNotEmpty()) {
+                                    GroupAvatar(participants = roomAis, size = 54.dp)
+                                } else if (room.isGroup && friendGroupAvatars.size >= 2) {
+                                    GroupAvatar(participants = friendGroupAvatars, size = 54.dp)
+                                } else {
+                                    UserAvatar(
+                                        avatarPath = resolvedOtherPhoto,
+                                        photoUrl = resolvedOtherPhoto,
+                                        userName = title,
+                                        size = 54.dp
+                                    )
+                                }
+
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                text = title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (room.isGroup) {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.secondaryContainer
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = stringResource(
+                                                        if (room.isGroup) R.string.shared_group_badge
+                                                        else R.string.mutual_friends_badge
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (room.isGroup) {
+                                                        MaterialTheme.colorScheme.primary
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                                    },
+                                                    modifier = Modifier.padding(
+                                                        horizontal = 7.dp,
+                                                        vertical = 2.dp
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = formatRelativeTimestamp(room.updatedAt),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    Text(
+                                        text = when {
+                                            isTypingAi && !typingAiName.isNullOrBlank() ->
+                                                stringResource(R.string.group_typing_status, typingAiName)
+                                            isTypingAi -> stringResource(R.string.typing_status)
+                                            room.lastMessagePreview.isNotBlank() -> room.lastMessagePreview
+                                            room.isGroup -> stringResource(
+                                                R.string.shared_group_participants_summary,
+                                                room.memberUids.size,
+                                                roomAis.size
+                                            )
+                                            else -> stringResource(R.string.friend_chat_start_hint)
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isTypingAi) FontWeight.Medium else FontWeight.Normal,
+                                        color = if (isTypingAi) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { sharedChatToDelete = room },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("delete_shared_chat_${room.chatId}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = stringResource(R.string.delete_chat),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        is InboxRowItem.LocalChat -> {
+                            val conversation = rowItem.conversation
+                            val isSelected = selectedConversationId == conversation.id
+                            val profile = profilesById[conversation.personaId]
+                            val groupParticipants = remember(conversation.participantIds, profilesById) {
+                                if (conversation.isGroup) {
+                                    conversation.parsedParticipantIds().mapNotNull { profilesById[it] }
+                                } else {
+                                    emptyList()
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (isSelected) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                        } else {
+                                            MaterialTheme.colorScheme.background
+                                        }
+                                    )
+                                    .combinedClickable(
+                                        onClick = { onConversationClick(conversation.id) },
+                                        onLongClick = { conversationToDelete = conversation }
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("conversation_item_${conversation.id}")
+                            ) {
+                                if (conversation.isGroup) {
+                                    GroupAvatar(
+                                        participants = groupParticipants,
+                                        size = 54.dp
+                                    )
+                                } else {
+                                    PersonaAvatar(
+                                        profile = profile,
+                                        fallbackPersonaId = conversation.personaId,
+                                        size = 54.dp,
+                                        showOnlineDot = true
+                                    )
+                                }
+
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(
+                                                text = conversation.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (!conversation.isGroup && profile != null &&
+                                                profile.nickname.isNotBlank() &&
+                                                conversation.title != profile.displayName()
+                                            ) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                                ) {
+                                                    Text(
+                                                        text = profile.displayName(),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(
+                                                            horizontal = 7.dp,
+                                                            vertical = 2.dp
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            if (conversation.isGroup) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.primaryContainer
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.group_badge),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.padding(
+                                                            horizontal = 7.dp,
+                                                            vertical = 2.dp
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            if (conversation.isVisualNovel) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.tertiaryContainer
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.vn_badge),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.tertiary,
+                                                        modifier = Modifier.padding(
+                                                            horizontal = 7.dp,
+                                                            vertical = 2.dp
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            if (conversation.isOfflineOnly) {
+                                                val isTemp = conversation.id < 0L
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = if (isTemp) {
+                                                        extended.warningAccent.copy(alpha = 0.14f)
+                                                    } else {
+                                                        extended.onlineDot.copy(alpha = 0.14f)
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(
+                                                            if (isTemp) {
+                                                                R.string.offline_temp_badge
+                                                            } else {
+                                                                R.string.offline_only_badge
+                                                            }
+                                                        ),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (isTemp) {
+                                                            extended.warningAccent
+                                                        } else {
+                                                            extended.onlineDot
+                                                        },
+                                                        modifier = Modifier.padding(
+                                                            horizontal = 7.dp,
+                                                            vertical = 2.dp
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = formatRelativeTimestamp(conversation.updatedAt),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    val isTyping = sendingConversationIds.contains(conversation.id)
+                                    val typingAiName = sendingTargetPersonaByConvId[conversation.id]?.let {
+                                        profilesById[it]?.displayName()
+                                    }
+                                    Text(
+                                        text = when {
+                                            isTyping && !typingAiName.isNullOrBlank() ->
+                                                stringResource(R.string.group_typing_status, typingAiName)
+                                            isTyping -> stringResource(R.string.typing_status)
+                                            else -> conversation.lastMessagePreview.ifBlank {
+                                                profile?.tagline ?: conversation.personaTagline
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isTyping) FontWeight.Medium else FontWeight.Normal,
+                                        color = if (isTyping) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { conversationToDelete = conversation },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("delete_conversation_${conversation.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = stringResource(R.string.delete_chat),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1014,6 +1282,47 @@ fun InboxScreen(
             },
             dismissButton = {
                 TextButton(onClick = { conversationToDelete = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    sharedChatToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { sharedChatToDelete = null },
+            title = {
+                Text(
+                    stringResource(
+                        if (target.isGroup) R.string.shared_chat_leave_confirm_title
+                        else R.string.delete_chat_confirm_title
+                    )
+                )
+            },
+            text = {
+                Text(
+                    stringResource(
+                        if (target.isGroup) R.string.shared_chat_leave_confirm_body
+                        else R.string.delete_chat_confirm_body
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteSharedChat(target.chatId)
+                        sharedChatToDelete = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_shared_chat_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { sharedChatToDelete = null }) {
                     Text(stringResource(R.string.cancel))
                 }
             }
@@ -1184,5 +1493,20 @@ private fun formatRelativeTimestamp(timestamp: Long): String {
         now.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
             now.get(Calendar.DAY_OF_YEAR) - target.get(Calendar.DAY_OF_YEAR) == 1 -> "Ayer"
         else -> SimpleDateFormat("dd/MM", Locale.getDefault()).format(Date(timestamp))
+    }
+}
+
+private sealed interface InboxRowItem {
+    val rowKey: String
+    val updatedAt: Long
+
+    data class LocalChat(val conversation: ConversationEntity) : InboxRowItem {
+        override val rowKey: String = "local_${conversation.id}"
+        override val updatedAt: Long = conversation.updatedAt
+    }
+
+    data class SharedRoom(val room: SharedChatRoom) : InboxRowItem {
+        override val rowKey: String = "shared_${room.chatId}"
+        override val updatedAt: Long = room.updatedAt
     }
 }

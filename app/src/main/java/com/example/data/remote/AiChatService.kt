@@ -213,6 +213,38 @@ class AiChatService(
         ).map { it.trim().trim('"', '«', '»') }
     }
 
+    suspend fun generateMacroReply(
+        config: ApiConfig,
+        characterSystemPrompt: String,
+        macroTitle: String,
+        appName: String,
+        userReply: String
+    ): Result<String> {
+        if (!config.isAiReady) {
+            return Result.failure(
+                IllegalStateException("Configura tu API key o modo sin conexión.")
+            )
+        }
+        val prompt = buildString {
+            append("El usuario te envió un mensaje de respuesta directa a tu notificación anterior sobre la app '$appName' (Macro: '$macroTitle').\n")
+            append("Respuesta escrita del usuario: \"$userReply\"\n\n")
+            append("Responde en personaje de forma inmersiva, afectuosa o curiosa, continuando la charla brevemente en una sola notificación (máximo 160 caracteres). ")
+            append("Devuelve únicamente el texto de la respuesta sin comillas ni prefijos.")
+        }
+        val message = listOf(
+            MessageEntity(
+                conversationId = 0L,
+                role = MessageRole.USER,
+                content = prompt
+            )
+        )
+        return generateReply(
+            config = config,
+            systemPrompt = characterSystemPrompt,
+            history = message
+        ).map { it.trim().trim('"', '«', '»') }
+    }
+
     data class GeneratedCalendarMemory(
         val title: String,
         val description: String,
@@ -1015,6 +1047,14 @@ class AiChatService(
         val prompt = buildString {
             append("Estás viviendo junto a $cleanUser dentro de su Casa Virtual en 2D. ")
             append("Su nivel de relación actual es $relationshipProgress%. ")
+            when {
+                relationshipProgress >= 200 -> {
+                    append("Han alcanzado el 200% máximo: júrale devoción eterna y lealtad incondicional con ternura y emoción. ")
+                }
+                relationshipProgress > 100 -> {
+                    append("Ya superaron el 100% ($relationshipProgress%): expresa con ilusión y cariño que quieres dar el siguiente paso juntos. ")
+                }
+            }
             if (hasBaby) {
                 val bName = babyName.ifBlank { "vuestro bebé" }
                 append("Además, viven felices con vuestro bebé ($bName). ")

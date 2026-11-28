@@ -60,6 +60,7 @@ data class AiProfileEntity(
     val affection: Int = 20,
     val disgust: Int = 0,
     val relationshipProgress: Int = 10,
+    val botUserPerception: String = "",
     val isBuiltIn: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -130,6 +131,18 @@ object MacroTriggerType {
     const val APP_OPENED = "app_opened"
 }
 
+object MacroCategory {
+    const val GENERAL = "General"
+    const val SOCIAL = "Social"
+    const val ROLEPLAY = "Roleplay"
+    const val PRODUCTIVITY = "Productividad"
+    const val WELLNESS = "Bienestar"
+
+    val defaults = listOf(GENERAL, SOCIAL, ROLEPLAY, PRODUCTIVITY, WELLNESS)
+
+    fun normalize(raw: String): String = raw.trim().ifBlank { GENERAL }
+}
+
 @Entity(
     tableName = "ai_macros",
     foreignKeys = [
@@ -137,14 +150,17 @@ object MacroTriggerType {
             entity = AiProfileEntity::class,
             parentColumns = ["id"],
             childColumns = ["personaId"],
-            onDelete = ForeignKey.CASCADE
+            onDelete = ForeignKey.SET_NULL
         )
     ],
-    indices = [Index(value = ["personaId"])]
+    indices = [
+        Index(value = ["personaId"]),
+        Index(value = ["category"])
+    ]
 )
 data class AiMacroEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val personaId: String,
+    val personaId: String? = null,
     val title: String,
     val triggerType: String = MacroTriggerType.APP_OPENED,
     val targetPackage: String,
@@ -153,8 +169,25 @@ data class AiMacroEntity(
     val cooldownMinutes: Int = 5,
     val isEnabled: Boolean = true,
     val lastTriggeredAt: Long = 0L,
-    val createdAt: Long = System.currentTimeMillis()
-)
+    val createdAt: Long = System.currentTimeMillis(),
+    val isGlobal: Boolean = false,
+    val category: String = MacroCategory.GENERAL,
+    val assignedPersonaIds: String = "",
+    val allowReply: Boolean = true,
+    val maxReplyTurns: Int = 1
+) {
+    fun parsedAssignedPersonaIds(): List<String> =
+        assignedPersonaIds.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+
+    fun appliesToPersona(targetPersonaId: String): Boolean {
+        if (targetPersonaId.isBlank()) return false
+        if (!isGlobal) return personaId == targetPersonaId
+        val assigned = parsedAssignedPersonaIds()
+        return assigned.isEmpty() || assigned.contains(targetPersonaId)
+    }
+
+    fun isAllChatsScope(): Boolean = isGlobal && parsedAssignedPersonaIds().isEmpty()
+}
 
 object CalendarEventAuthor {
     const val SHARED = "shared"

@@ -64,6 +64,10 @@
         </receiver>
 
         <receiver
+            android:name=".macro.MacroReplyReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".notifications.AppLifecycleReceiver"
             android:exported="true">
             <intent-filter>

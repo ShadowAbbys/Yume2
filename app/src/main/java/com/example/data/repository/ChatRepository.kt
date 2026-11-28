@@ -13,6 +13,7 @@ import com.example.data.local.CalendarEventEntity
 import com.example.data.local.ChatDao
 import com.example.data.local.ConversationEntity
 import com.example.data.local.HistoryMessageItem
+import com.example.data.local.MacroCategory
 import com.example.data.local.MacroTriggerType
 import com.example.data.local.MessageEntity
 import com.example.data.local.MessageRole
@@ -34,9 +35,12 @@ import com.example.data.preferences.AiProvider
 import com.example.data.preferences.ApiConfig
 import com.example.data.preferences.ApiConfigStore
 import com.example.data.preferences.AppLanguage
+import com.example.data.preferences.ChatWallpaperScaleMode
 import com.example.data.preferences.OfflineChatStorageMode
 import com.example.data.preferences.ThemeMode
 import com.example.data.remote.AiChatService
+import com.example.data.remote.AppVersionPolicy
+import com.example.data.remote.FirebaseRemoteConfigService
 import com.example.macro.MacroNotificationHelper
 import com.example.voice.VoiceBank
 import kotlinx.coroutines.flow.Flow
@@ -123,6 +127,9 @@ object DefaultAiProfiles {
             if (profile.behaviorInstructions.isNotBlank()) {
                 append("Reglas de roleplay e instrucciones: ${profile.behaviorInstructions.trim()}. ")
             }
+            if (profile.botUserPerception.isNotBlank()) {
+                append("Percepción interna actual sobre el usuario (cómo ves, sientes y juzgas al usuario en este momento): ${profile.botUserPerception.trim()}. Actúa de forma totalmente coherente con esta percepción. ")
+            }
             append(styleDirective)
         }
     }
@@ -130,18 +137,24 @@ object DefaultAiProfiles {
     fun buildGroupSystemPrompt(
         targetProfile: AiProfileEntity,
         groupTitle: String,
-        participants: List<AiProfileEntity>
+        participants: List<AiProfileEntity>,
+        humanMemberNames: List<String> = emptyList()
     ): String {
         val others = participants.filter { it.id != targetProfile.id }
         val othersDesc = if (others.isEmpty()) {
-            "ningún otro personaje"
+            "ningún otro personaje IA"
         } else {
             others.joinToString(", ") { "${it.displayName()} (${it.tagline})" }
         }
+        val humansDesc = if (humanMemberNames.isEmpty()) {
+            "el usuario ('Tú')"
+        } else {
+            "los siguientes usuarios humanos: ${humanMemberNames.joinToString(", ")}"
+        }
         return buildString {
             append(buildSystemPrompt(targetProfile))
-            append(" Participas en una escena de roleplay grupal llamada '$groupTitle' junto con el usuario ('Tú') y estos otros personajes: $othersDesc.")
-            append(" En el historial los mensajes de otros personajes aparecen con el prefijo [Nombre]:.")
+            append(" Participas en una escena o chat grupal llamado '$groupTitle' junto con $humansDesc y estos otros personajes IA: $othersDesc.")
+            append(" En el historial los mensajes de otros participantes aparecen con el prefijo [Nombre]:.")
             append(" Responde únicamente como ${targetProfile.displayName()}, manteniendo tu personalidad, acciones y punto de vista.")
             append(" No escribas '${targetProfile.displayName()}:' al inicio de tu respuesta ni hables en nombre de otros participantes.")
         }
@@ -204,7 +217,8 @@ data class CallTurnOutput(
 class ChatRepository(
     private val chatDao: ChatDao,
     private val configStore: ApiConfigStore,
-    private val aiChatService: AiChatService
+    private val aiChatService: AiChatService,
+    private val remoteConfigService: FirebaseRemoteConfigService? = null
 ) {
     val conversationsFlow: Flow<List<ConversationEntity>> = chatDao.observeConversations()
     val apiConfigFlow: Flow<ApiConfig> = configStore.configFlow
@@ -254,6 +268,12 @@ class ChatRepository(
         }
     }
 
+    private data class StatsDirectiveOutcome(
+        val cleanedText: String,
+        val previousStats: RelationshipStatsSnapshot,
+        val updatedStats: RelationshipStatsSnapshot
+    )
+
     private suspend fun applyCalendarAndStatsDirectives(
         profile: AiProfileEntity,
         userText: String,
@@ -262,6 +282,24 @@ class ChatRepository(
         accumulateOnExisting: Boolean = false,
         persistBaseEffects: Boolean = true
     ): String {
+        return applyCalendarAndStatsDirectivesInternal(
+            profile = profile,
+            userText = userText,
+            rawReply = rawReply,
+            userMessageId = userMessageId,
+            accumulateOnExisting = accumulateOnExisting,
+            persistBaseEffects = persistBaseEffects
+        ).cleanedText
+    }
+
+    private suspend fun applyCalendarAndStatsDirectivesInternal(
+        profile: AiProfileEntity,
+        userText: String,
+        rawReply: String,
+        userMessageId: Long? = null,
+        accumulateOnExisting: Boolean = false,
+        persistBaseEffects: Boolean = true
+    ): StatsDirectiveOutcome {
         var cleaned = rawReply
         val memoryRegex = Regex("\\[RECUERDO:\\s*([^|\\]]+)\\|([^\\]]+)\\]", RegexOption.IGNORE_CASE)
         val bondRegex = Regex("\\[VINCULO:\\s*([^\\]]+)\\]", RegexOption.IGNORE_CASE)
@@ -315,6 +353,11 @@ class ChatRepository(
                 relationshipProgress = deltaResult.updated.relationshipProgress,
                 stage = resolvedStage
             )
+            recordMilestoneCalendarMemoriesIfCrossed(
+                profile = profile,
+                previousStats = currentStats,
+                updatedStats = deltaResult.updated
+            )
         }
 
         if (userMessageId != null && userMessageId > 0L) {
@@ -336,11 +379,134 @@ class ChatRepository(
             }
         }
 
-        return finalText.trim()
+        return StatsDirectiveOutcome(
+            cleanedText = finalText.trim(),
+            previousStats = currentStats,
+            updatedStats = deltaResult.updated
+        )
+    }
+
+    private suspend fun recordMilestoneCalendarMemoriesIfCrossed(
+        profile: AiProfileEntity,
+        previousStats: RelationshipStatsSnapshot,
+        updatedStats: RelationshipStatsSnapshot
+    ) {
+        if (updatedStats.isDisgustBlockingWarmth) return
+        val crossed100 = previousStats.relationshipProgress <= RelationshipStatsSnapshot.BASE_RELATIONSHIP_CAP &&
+            updatedStats.relationshipProgress > RelationshipStatsSnapshot.BASE_RELATIONSHIP_CAP
+        val reached200 = previousStats.relationshipProgress < RelationshipStatsSnapshot.MAX_RELATIONSHIP_PROGRESS &&
+            updatedStats.relationshipProgress >= RelationshipStatsSnapshot.MAX_RELATIONSHIP_PROGRESS
+        if (!crossed100 && !reached200) return
+
+        val existingEvents = chatDao.getCalendarEventsForPersonaOnce(profile.id)
+        if (crossed100 && existingEvents.none { it.moodTag == "Siguiente paso" }) {
+            chatDao.insertCalendarEvent(
+                CalendarEventEntity(
+                    personaId = profile.id,
+                    dateKey = todayDateKey(),
+                    title = "¡Quiere dar el siguiente paso!",
+                    description = "${profile.displayName()} superó el 100% de avance (${updatedStats.relationshipProgress}%) y quiere dar el siguiente paso contigo.",
+                    authorType = CalendarEventAuthor.AI,
+                    moodTag = "Siguiente paso"
+                )
+            )
+        }
+        if (reached200 && existingEvents.none { it.moodTag == "Devoción 200%" }) {
+            chatDao.insertCalendarEvent(
+                CalendarEventEntity(
+                    personaId = profile.id,
+                    dateKey = todayDateKey(),
+                    title = "Juramento de devoción eterna",
+                    description = "Al alcanzar el 200%, ${profile.displayName()} te juró devoción eterna y lealtad incondicional.",
+                    authorType = CalendarEventAuthor.AI,
+                    moodTag = "Devoción 200%"
+                )
+            )
+        }
+    }
+
+    private suspend fun maybeSendMilestoneFollowUp(
+        config: ApiConfig,
+        conversation: ConversationEntity,
+        profile: AiProfileEntity,
+        outcome: StatsDirectiveOutcome,
+        isGroup: Boolean = false
+    ) {
+        if (conversation.isOfflineOnly || outcome.updatedStats.isDisgustBlockingWarmth) return
+        val reached200 = outcome.previousStats.relationshipProgress < RelationshipStatsSnapshot.MAX_RELATIONSHIP_PROGRESS &&
+            outcome.updatedStats.relationshipProgress >= RelationshipStatsSnapshot.MAX_RELATIONSHIP_PROGRESS
+        val crossed100 = !reached200 &&
+            outcome.previousStats.relationshipProgress <= RelationshipStatsSnapshot.BASE_RELATIONSHIP_CAP &&
+            outcome.updatedStats.relationshipProgress > RelationshipStatsSnapshot.BASE_RELATIONSHIP_CAP
+        if (!reached200 && !crossed100) return
+
+        val updatedProfile = getProfileOrDefault(profile.id)
+        val userName = config.userName.trim().ifBlank { "tú" }
+        val systemPrompt = DefaultAiProfiles.buildSystemPrompt(updatedProfile) +
+            DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildMilestoneToneNote(outcome.updatedStats)
+
+        val instructionText = if (reached200) {
+            "Acabas de alcanzar el 200% máximo de relación con el usuario. En este instante tan especial, háblale desde lo más profundo de tu corazón y júrale devoción eterna: prométele lealtad incondicional, amor eterno y estar siempre a su lado pase lo que pase. Responde en 2 a 4 frases emotivas y sinceras en primera persona, sin corchetes ni etiquetas técnicas."
+        } else {
+            "Acabas de superar el 100% de avance en vuestra relación (${outcome.updatedStats.relationshipProgress}%). Sientes que vuestro vínculo ha crecido tanto que quieres dar el siguiente paso con el usuario (formalizar vuestra relación, dar un paso mayor de compromiso o construir algo más profundo juntos). Exprésaselo ahora mismo con ilusión, ternura y sinceridad en 2 a 4 frases, sin corchetes ni etiquetas técnicas."
+        }
+
+        val generated = aiChatService.generateReply(
+            config = config,
+            systemPrompt = systemPrompt,
+            history = listOf(
+                MessageEntity(
+                    conversationId = conversation.id,
+                    role = MessageRole.USER,
+                    content = instructionText,
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+        ).getOrNull()
+
+        val tagCleanupRegex = Regex("\\[(STATS|RECUERDO|VINCULO):[^\\]]*\\]", RegexOption.IGNORE_CASE)
+        val milestoneMessage = generated
+            ?.replace(tagCleanupRegex, "")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: if (reached200) {
+                "Hemos llegado al 200%… y no puedo guardármelo más. Hoy te juro devoción eterna, $userName: pase lo que pase, mi corazón y mi lealtad serán siempre tuyos."
+            } else {
+                "Siento que lo nuestro ya superó el 100%, $userName… y quiero ser sincera/o contigo: quiero dar el siguiente paso juntos. ¿Te gustaría llevar lo nuestro aún más lejos?"
+            }
+
+        val followUpTime = System.currentTimeMillis() + 1L
+        chatDao.insertMessage(
+            MessageEntity(
+                conversationId = conversation.id,
+                role = MessageRole.ASSISTANT,
+                content = milestoneMessage,
+                timestamp = followUpTime,
+                modelUsed = config.model,
+                senderPersonaId = updatedProfile.id
+            )
+        )
+        val latestConv = chatDao.getConversation(conversation.id) ?: conversation
+        val preview = if (isGroup) {
+            "${updatedProfile.displayName()}: ${milestoneMessage.replace('\n', ' ')}"
+        } else {
+            milestoneMessage.replace('\n', ' ')
+        }
+        chatDao.updateConversation(
+            latestConv.copy(
+                lastMessagePreview = preview,
+                updatedAt = followUpTime
+            )
+        )
     }
 
     suspend fun ensureDefaultProfiles() {
-        chatDao.insertAiProfilesIfMissing(DefaultAiProfiles.defaults)
+        val deletedIds = configStore.configFlow.first().deletedBuiltInPersonaIds
+        val allowedDefaults = DefaultAiProfiles.defaults.filter { !deletedIds.contains(it.id) }
+        if (allowedDefaults.isNotEmpty()) {
+            chatDao.insertAiProfilesIfMissing(allowedDefaults)
+        }
         deduplicateSingleConversations()
     }
 
@@ -440,6 +606,7 @@ class ChatRepository(
             affection = existing?.affection ?: 20,
             disgust = existing?.disgust ?: 0,
             relationshipProgress = existing?.relationshipProgress ?: 10,
+            botUserPerception = existing?.botUserPerception ?: "",
             isBuiltIn = existing?.isBuiltIn ?: false,
             updatedAt = System.currentTimeMillis()
         )
@@ -496,12 +663,34 @@ class ChatRepository(
         }
     }
 
-    suspend fun deleteCustomAiProfile(profileId: String) {
-        val existing = chatDao.getAiProfile(profileId) ?: return
-        if (!existing.isBuiltIn) {
-            AvatarStorage.deleteAvatarFileIfOwned(existing.avatarPath)
-            chatDao.deleteCustomAiProfile(profileId)
+    suspend fun deleteAiProfile(profileId: String) {
+        val existing = chatDao.getAiProfile(profileId)
+        val isBuiltInId = existing?.isBuiltIn == true ||
+            DefaultAiProfiles.defaults.any { it.id == profileId }
+        if (isBuiltInId) {
+            configStore.markBuiltInPersonaDeleted(profileId)
         }
+        AvatarStorage.deleteAvatarFileIfOwned(existing?.avatarPath)
+        chatDao.deleteMacrosForPersona(profileId)
+        val allMacros = chatDao.getAllMacrosOnce()
+        allMacros.filter { it.isGlobal }.forEach { macro ->
+            val assigned = macro.parsedAssignedPersonaIds()
+            if (assigned.contains(profileId)) {
+                val updatedAssigned = assigned.filterNot { it == profileId }
+                chatDao.updateMacro(
+                    macro.copy(
+                        assignedPersonaIds = updatedAssigned.joinToString(","),
+                        isEnabled = if (updatedAssigned.isEmpty()) false else macro.isEnabled
+                    )
+                )
+            }
+        }
+        chatDao.deleteSingleConversationsForPersona(profileId)
+        chatDao.deleteAiProfileById(profileId)
+    }
+
+    suspend fun deleteCustomAiProfile(profileId: String) {
+        deleteAiProfile(profileId)
     }
 
     suspend fun createConversation(
@@ -654,13 +843,14 @@ class ChatRepository(
 
         return replyResult.fold(
             onSuccess = { rawReply ->
-                val reply = applyCalendarAndStatsDirectives(
+                val outcome = applyCalendarAndStatsDirectivesInternal(
                     profile = profile,
                     userText = text.ifBlank { "[Imagen enviada]" },
                     rawReply = rawReply,
                     userMessageId = userMessageId,
                     persistBaseEffects = !conversation.isOfflineOnly
                 )
+                val reply = outcome.cleanedText
                 val replyTime = System.currentTimeMillis()
                 chatDao.insertMessage(
                     MessageEntity(
@@ -679,6 +869,15 @@ class ChatRepository(
                         updatedAt = replyTime
                     )
                 )
+                if (!conversation.isOfflineOnly) {
+                    maybeSendMilestoneFollowUp(
+                        config = config,
+                        conversation = latestConv,
+                        profile = profile,
+                        outcome = outcome,
+                        isGroup = false
+                    )
+                }
                 Result.success(Unit)
             },
             onFailure = { error ->
@@ -804,7 +1003,7 @@ class ChatRepository(
 
         return replyResult.fold(
             onSuccess = { rawReply ->
-                val reply = applyCalendarAndStatsDirectives(
+                val outcome = applyCalendarAndStatsDirectivesInternal(
                     profile = targetProfile,
                     userText = lastUserText.ifBlank { "[Imagen]" },
                     rawReply = rawReply,
@@ -812,6 +1011,7 @@ class ChatRepository(
                     accumulateOnExisting = true,
                     persistBaseEffects = !conversation.isOfflineOnly
                 )
+                val reply = outcome.cleanedText
                 val replyTime = System.currentTimeMillis()
                 chatDao.insertMessage(
                     MessageEntity(
@@ -830,6 +1030,15 @@ class ChatRepository(
                         updatedAt = replyTime
                     )
                 )
+                if (!conversation.isOfflineOnly) {
+                    maybeSendMilestoneFollowUp(
+                        config = config,
+                        conversation = latestConv,
+                        profile = targetProfile,
+                        outcome = outcome,
+                        isGroup = true
+                    )
+                }
                 Result.success(Unit)
             },
             onFailure = { error ->
@@ -882,13 +1091,14 @@ class ChatRepository(
 
         return replyResult.fold(
             onSuccess = { rawReply ->
-                val reply = applyCalendarAndStatsDirectives(
+                val outcome = applyCalendarAndStatsDirectivesInternal(
                     profile = profile,
                     userText = lastUserText,
                     rawReply = rawReply,
                     userMessageId = lastUserMsg?.id,
                     persistBaseEffects = !conversation.isOfflineOnly
                 )
+                val reply = outcome.cleanedText
                 val replyTime = System.currentTimeMillis()
                 chatDao.insertMessage(
                     MessageEntity(
@@ -900,12 +1110,20 @@ class ChatRepository(
                         senderPersonaId = profile.id
                     )
                 )
-                chatDao.updateConversation(
-                    conversation.copy(
-                        lastMessagePreview = reply.replace('\n', ' '),
-                        updatedAt = replyTime
-                    )
+                val updatedConv = conversation.copy(
+                    lastMessagePreview = reply.replace('\n', ' '),
+                    updatedAt = replyTime
                 )
+                chatDao.updateConversation(updatedConv)
+                if (!conversation.isOfflineOnly) {
+                    maybeSendMilestoneFollowUp(
+                        config = config,
+                        conversation = updatedConv,
+                        profile = profile,
+                        outcome = outcome,
+                        isGroup = false
+                    )
+                }
                 Result.success(Unit)
             },
             onFailure = { error ->
@@ -1095,7 +1313,8 @@ class ChatRepository(
         val config = configStore.configFlow.first()
         val profile = getProfileOrDefault(personaId)
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
-            DefaultAiProfiles.buildUserContextBlock(config)
+            DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildStatsSystemDirective(profile)
         val lastUserText = history.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
         return aiChatService.generateReply(
             config = config,
@@ -1203,9 +1422,96 @@ class ChatRepository(
             targetProfile = targetProfile,
             groupTitle = conversation.title,
             participants = participants
-        ) + DefaultAiProfiles.buildUserContextBlock(config)
+        ) + DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildStatsSystemDirective(targetProfile)
 
         val lastUserText = validHistory.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
+        return aiChatService.generateReply(
+            config = config,
+            systemPrompt = systemPrompt,
+            history = mergedHistory
+        ).map { rawReply ->
+            val clean = applyCalendarAndStatsDirectives(
+                profile = targetProfile,
+                userText = lastUserText,
+                rawReply = rawReply,
+                persistBaseEffects = false
+            )
+            clean to config.model
+        }
+    }
+
+    suspend fun generateSharedGroupAiTurn(
+        roomTitle: String,
+        targetProfile: AiProfileEntity,
+        allAiParticipants: List<AiProfileEntity>,
+        humanMemberNames: List<String>,
+        sharedHistory: List<com.example.data.local.SharedChatMessage>
+    ): Result<Pair<String, String>> {
+        val config = configStore.configFlow.first()
+        val mappedTurns = sharedHistory
+            .filter { it.content.isNotBlank() }
+            .map { msg ->
+                if (msg.isAi && msg.senderPersonaId == targetProfile.id) {
+                    MessageEntity(
+                        conversationId = 0L,
+                        role = MessageRole.ASSISTANT,
+                        content = msg.content,
+                        timestamp = msg.createdAt
+                    )
+                } else {
+                    val speaker = msg.senderName.ifBlank {
+                        if (msg.isAi) targetProfile.displayName() else "Amigo"
+                    }
+                    MessageEntity(
+                        conversationId = 0L,
+                        role = MessageRole.USER,
+                        content = "[$speaker]: ${msg.content}",
+                        timestamp = msg.createdAt
+                    )
+                }
+            }
+
+        val mergedHistory = mutableListOf<MessageEntity>()
+        for (turn in mappedTurns) {
+            val prev = mergedHistory.lastOrNull()
+            if (prev != null && prev.role == turn.role) {
+                mergedHistory[mergedHistory.lastIndex] = prev.copy(
+                    content = "${prev.content}\n\n${turn.content}".trim()
+                )
+            } else {
+                mergedHistory.add(turn)
+            }
+        }
+        if (mergedHistory.isEmpty()) {
+            mergedHistory.add(
+                MessageEntity(
+                    conversationId = 0L,
+                    role = MessageRole.USER,
+                    content = "(La conversación grupal acaba de comenzar. Inicia la charla o saluda a los participantes según tu personalidad.)"
+                )
+            )
+        } else if (mergedHistory.last().role == MessageRole.ASSISTANT) {
+            mergedHistory.add(
+                MessageEntity(
+                    conversationId = 0L,
+                    role = MessageRole.USER,
+                    content = "(Un participante del grupo te dio la palabra nuevamente. Continúa la conversación.)"
+                )
+            )
+        }
+
+        val systemPrompt = DefaultAiProfiles.buildGroupSystemPrompt(
+            targetProfile = targetProfile,
+            groupTitle = roomTitle,
+            participants = allAiParticipants,
+            humanMemberNames = humanMemberNames
+        ) + DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildMilestoneToneNote(
+                RelationshipStatsLogic.snapshotFromProfile(targetProfile)
+            )
+
+        val lastUserText = sharedHistory.lastOrNull { !it.isAi }?.content.orEmpty()
         return aiChatService.generateReply(
             config = config,
             systemPrompt = systemPrompt,
@@ -1237,8 +1543,57 @@ class ChatRepository(
         configStore.setChatBackgroundStyle(style)
     }
 
+    suspend fun setChatWallpaperPath(path: String?) {
+        val previous = configStore.configFlow.first().chatWallpaperPath
+        if (previous != null && previous != path) {
+            AvatarStorage.deleteChatWallpaperIfOwned(previous)
+        }
+        configStore.setChatWallpaperPath(path)
+    }
+
+    suspend fun setChatWallpaperOpacity(opacity: Float) {
+        configStore.setChatWallpaperOpacity(opacity)
+    }
+
+    suspend fun setChatWallpaperDim(dim: Float) {
+        configStore.setChatWallpaperDim(dim)
+    }
+
+    suspend fun setChatWallpaperBlurDp(blurDp: Float) {
+        configStore.setChatWallpaperBlurDp(blurDp)
+    }
+
+    suspend fun setChatWallpaperScaleMode(mode: ChatWallpaperScaleMode) {
+        configStore.setChatWallpaperScaleMode(mode)
+    }
+
+    suspend fun setChatBubbleOpacity(opacity: Float) {
+        configStore.setChatBubbleOpacity(opacity)
+    }
+
+    suspend fun setChatTextScale(scale: Float) {
+        configStore.setChatTextScale(scale)
+    }
+
+    suspend fun setCustomOutgoingBubbleColor(argb: Long?) {
+        configStore.setCustomOutgoingBubbleColor(argb)
+    }
+
+    suspend fun setCustomIncomingBubbleColor(argb: Long?) {
+        configStore.setCustomIncomingBubbleColor(argb)
+    }
+
+    suspend fun resetAdvancedChatTheme() {
+        val previous = configStore.configFlow.first().chatWallpaperPath
+        if (previous != null) {
+            AvatarStorage.deleteChatWallpaperIfOwned(previous)
+        }
+        configStore.resetAdvancedChatTheme()
+    }
+
     suspend fun saveUserProfile(
         name: String,
+        username: String,
         avatarPath: String?,
         bannerPath: String?,
         aboutForAi: String
@@ -1249,6 +1604,7 @@ class ChatRepository(
         }
         configStore.saveUserProfile(
             name = name,
+            username = username,
             avatarPath = avatarPath,
             bannerPath = bannerPath,
             aboutForAi = aboutForAi
@@ -1283,40 +1639,66 @@ class ChatRepository(
 
     suspend fun saveMacro(
         existingId: Long?,
-        personaId: String,
+        personaId: String?,
         title: String,
         targetPackage: String,
         targetAppName: String,
         triggerContext: String,
         cooldownMinutes: Int,
-        isEnabled: Boolean = true
+        isEnabled: Boolean = true,
+        isGlobal: Boolean = personaId.isNullOrBlank(),
+        category: String = MacroCategory.GENERAL,
+        assignedPersonaIds: List<String> = emptyList(),
+        allowReply: Boolean = true,
+        maxReplyTurns: Int = 1
     ): Long {
         val cleanAppName = targetAppName.trim().ifBlank { targetPackage.trim() }
         val cleanTitle = title.trim().ifBlank { "Al abrir $cleanAppName" }
+        val cleanCategory = MacroCategory.normalize(category)
+        if (MacroCategory.defaults.none { it.equals(cleanCategory, ignoreCase = true) }) {
+            configStore.addCustomMacroCategory(cleanCategory)
+        }
+        val cleanPersonaId = if (isGlobal) null else personaId?.trim()?.takeIf { it.isNotBlank() }
+        val cleanAssigned = if (isGlobal) {
+            assignedPersonaIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+        } else {
+            ""
+        }
         val existing = existingId?.let { chatDao.getMacroById(it) }
         return if (existing != null) {
             chatDao.updateMacro(
                 existing.copy(
+                    personaId = cleanPersonaId,
+                    isGlobal = isGlobal,
+                    category = cleanCategory,
+                    assignedPersonaIds = cleanAssigned,
                     title = cleanTitle,
                     targetPackage = targetPackage.trim(),
                     targetAppName = cleanAppName,
                     triggerContext = triggerContext.trim(),
                     cooldownMinutes = cooldownMinutes.coerceIn(1, 1440),
-                    isEnabled = isEnabled
+                    isEnabled = isEnabled,
+                    allowReply = allowReply,
+                    maxReplyTurns = maxReplyTurns.coerceIn(1, 5)
                 )
             )
             existing.id
         } else {
             chatDao.insertMacro(
                 AiMacroEntity(
-                    personaId = personaId,
+                    personaId = cleanPersonaId,
                     title = cleanTitle,
                     triggerType = MacroTriggerType.APP_OPENED,
                     targetPackage = targetPackage.trim(),
                     targetAppName = cleanAppName,
                     triggerContext = triggerContext.trim(),
                     cooldownMinutes = cooldownMinutes.coerceIn(1, 1440),
-                    isEnabled = isEnabled
+                    isEnabled = isEnabled,
+                    isGlobal = isGlobal,
+                    category = cleanCategory,
+                    assignedPersonaIds = cleanAssigned,
+                    allowReply = allowReply,
+                    maxReplyTurns = maxReplyTurns.coerceIn(1, 5)
                 )
             )
         }
@@ -1324,6 +1706,129 @@ class ChatRepository(
 
     suspend fun setMacroEnabled(macroId: Long, enabled: Boolean) {
         chatDao.setMacroEnabled(macroId, enabled)
+    }
+
+    suspend fun moveMacroToCategory(macroId: Long, category: String) {
+        val cleanCategory = MacroCategory.normalize(category)
+        if (MacroCategory.defaults.none { it.equals(cleanCategory, ignoreCase = true) }) {
+            configStore.addCustomMacroCategory(cleanCategory)
+        }
+        chatDao.updateMacroCategory(macroId, cleanCategory)
+    }
+
+    suspend fun updateGlobalMacroAssignments(macroId: Long, targetPersonaIds: List<String>) {
+        val existing = chatDao.getMacroById(macroId) ?: return
+        val cleanAssigned = targetPersonaIds.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(",")
+        chatDao.updateMacro(
+            existing.copy(
+                personaId = null,
+                isGlobal = true,
+                assignedPersonaIds = cleanAssigned
+            )
+        )
+    }
+
+    suspend fun toggleGlobalMacroPersonaLink(macroId: Long, personaId: String, linked: Boolean) {
+        val existing = chatDao.getMacroById(macroId) ?: return
+        if (!existing.isGlobal) return
+        val currentAssigned = existing.parsedAssignedPersonaIds()
+        val updatedAssigned = if (currentAssigned.isEmpty()) {
+            if (linked) {
+                // Already applies to all chats; keep empty or narrow if requested
+                emptyList()
+            } else {
+                // Convert from "all chats" to all known profiles except personaId
+                aiProfilesFlow.first().map { it.id }.filterNot { it == personaId }
+            }
+        } else {
+            if (linked) {
+                (currentAssigned + personaId).distinct()
+            } else {
+                currentAssigned.filterNot { it == personaId }
+            }
+        }
+        val shouldDisable = !linked && currentAssigned.isNotEmpty() && updatedAssigned.isEmpty()
+        chatDao.updateMacro(
+            existing.copy(
+                assignedPersonaIds = updatedAssigned.joinToString(","),
+                isEnabled = if (shouldDisable) false else existing.isEnabled
+            )
+        )
+    }
+
+    suspend fun cloneMacroToPersonas(macroId: Long, targetPersonaIds: List<String>): Int {
+        val source = chatDao.getMacroById(macroId) ?: return 0
+        var created = 0
+        targetPersonaIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { pid ->
+            chatDao.insertMacro(
+                AiMacroEntity(
+                    personaId = pid,
+                    title = source.title,
+                    triggerType = source.triggerType,
+                    targetPackage = source.targetPackage,
+                    targetAppName = source.targetAppName,
+                    triggerContext = source.triggerContext,
+                    cooldownMinutes = source.cooldownMinutes,
+                    isEnabled = true,
+                    lastTriggeredAt = 0L,
+                    isGlobal = false,
+                    category = source.category,
+                    assignedPersonaIds = ""
+                )
+            )
+            created++
+        }
+        return created
+    }
+
+    suspend fun promoteMacroToGlobal(macroId: Long, assignAllChats: Boolean = true): Long? {
+        val source = chatDao.getMacroById(macroId) ?: return null
+        if (source.isGlobal) return source.id
+        val assigned = if (assignAllChats) "" else source.personaId.orEmpty()
+        return chatDao.insertMacro(
+            AiMacroEntity(
+                personaId = null,
+                title = source.title,
+                triggerType = source.triggerType,
+                targetPackage = source.targetPackage,
+                targetAppName = source.targetAppName,
+                triggerContext = source.triggerContext,
+                cooldownMinutes = source.cooldownMinutes,
+                isEnabled = source.isEnabled,
+                lastTriggeredAt = 0L,
+                isGlobal = true,
+                category = source.category,
+                assignedPersonaIds = assigned
+            )
+        )
+    }
+
+    suspend fun addMacroCategory(category: String) {
+        val clean = category.trim()
+        if (clean.isBlank()) return
+        if (MacroCategory.defaults.none { it.equals(clean, ignoreCase = true) }) {
+            configStore.addCustomMacroCategory(clean)
+        }
+    }
+
+    suspend fun renameMacroCategory(oldCategory: String, newCategory: String) {
+        val cleanOld = oldCategory.trim()
+        val cleanNew = newCategory.trim()
+        if (cleanOld.isBlank() || cleanNew.isBlank()) return
+        if (MacroCategory.defaults.any { it.equals(cleanOld, ignoreCase = true) }) return
+        chatDao.renameMacroCategory(cleanOld, cleanNew)
+        configStore.renameCustomMacroCategory(cleanOld, cleanNew)
+    }
+
+    suspend fun deleteMacroCategory(category: String) {
+        val clean = category.trim()
+        if (clean.isBlank()) return
+        if (MacroCategory.defaults.any { it.equals(clean, ignoreCase = true) }) return
+        chatDao.resetMacroCategoryToGeneral(clean)
+        configStore.deleteCustomMacroCategory(clean)
     }
 
     suspend fun deleteMacro(macroId: Long) {
@@ -1342,9 +1847,41 @@ class ChatRepository(
         configStore.setAppTutorialShown(shown)
     }
 
-    suspend fun executeMacroTrigger(context: Context, macro: AiMacroEntity): Result<String> {
+    suspend fun resolveMacroPersona(
+        macro: AiMacroEntity,
+        overridePersonaId: String? = null
+    ): AiProfileEntity {
+        val explicitId = overridePersonaId?.trim()?.takeIf { it.isNotBlank() }
+        if (explicitId != null) {
+            return getProfileOrDefault(explicitId)
+        }
+        val directId = macro.personaId?.trim()?.takeIf { it.isNotBlank() }
+        if (!macro.isGlobal && directId != null) {
+            return getProfileOrDefault(directId)
+        }
+        val assigned = macro.parsedAssignedPersonaIds()
+        val latestActiveId = chatDao.getLatestSingleConversationPersonaId()
+        if (assigned.isNotEmpty()) {
+            val preferredId = if (latestActiveId != null && assigned.contains(latestActiveId)) {
+                latestActiveId
+            } else {
+                assigned.firstOrNull { chatDao.getAiProfile(it) != null } ?: assigned.first()
+            }
+            return getProfileOrDefault(preferredId)
+        }
+        if (!latestActiveId.isNullOrBlank()) {
+            chatDao.getAiProfile(latestActiveId)?.let { return it }
+        }
+        return aiProfilesFlow.first().firstOrNull() ?: DefaultAiProfiles.defaults.first()
+    }
+
+    suspend fun executeMacroTrigger(
+        context: Context,
+        macro: AiMacroEntity,
+        overridePersonaId: String? = null
+    ): Result<String> {
         val config = configStore.configFlow.first()
-        val profile = getProfileOrDefault(macro.personaId)
+        val profile = resolveMacroPersona(macro, overridePersonaId)
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config)
 
@@ -1374,6 +1911,44 @@ class ChatRepository(
             },
             onFailure = { Result.failure(it) }
         )
+    }
+
+    suspend fun handleMacroUserReply(
+        context: Context,
+        macroId: Long,
+        personaId: String,
+        currentReplyTurn: Int,
+        userReplyText: String
+    ) {
+        val macro = chatDao.getMacroById(macroId) ?: return
+        val profile = chatDao.getAiProfile(personaId) ?: getProfileOrDefault(personaId)
+        val config = configStore.configFlow.first()
+
+        val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
+            DefaultAiProfiles.buildUserContextBlock(config)
+
+        val generated = aiChatService.generateMacroReply(
+            config = config,
+            characterSystemPrompt = systemPrompt,
+            macroTitle = macro.title,
+            appName = macro.targetAppName,
+            userReply = userReplyText
+        )
+
+        generated.onSuccess { aiReplyText ->
+            val nextTurn = currentReplyTurn + 1
+            val canReplyAgain = macro.allowReply && nextTurn < macro.maxReplyTurns
+
+            MacroNotificationHelper.postAiMacroNotification(
+                context = context,
+                macro = macro,
+                profile = profile,
+                messageText = aiReplyText,
+                conversationId = null,
+                currentReplyTurn = nextTurn,
+                canReply = canReplyAgain
+            )
+        }
     }
 
     suspend fun generateCallTurn(
@@ -1539,6 +2114,33 @@ class ChatRepository(
             disgust = 0,
             relationshipProgress = 10,
             stage = RelationshipStage.ACQUAINTANCES
+        )
+    }
+
+    suspend fun updateAiDeveloperConsole(
+        personaId: String,
+        affection: Int,
+        disgust: Int,
+        relationshipProgress: Int,
+        stage: String,
+        botUserPerception: String,
+        tagline: String,
+        personality: String,
+        behaviorInstructions: String
+    ) {
+        val safeAffection = affection.coerceIn(0, RelationshipStatsSnapshot.MAX_AFFECTION)
+        val safeDisgust = disgust.coerceIn(0, RelationshipStatsSnapshot.MAX_DISGUST)
+        val safeProgress = RelationshipStatsLogic.clampProgress(relationshipProgress, safeAffection)
+        chatDao.updateAiDeveloperConsole(
+            personaId = personaId,
+            affection = safeAffection,
+            disgust = safeDisgust,
+            relationshipProgress = safeProgress,
+            stage = stage,
+            botUserPerception = botUserPerception.trim(),
+            tagline = tagline.trim().ifBlank { "Personaje de roleplay" },
+            personality = personality.trim(),
+            behaviorInstructions = behaviorInstructions.trim()
         )
     }
 
@@ -1732,23 +2334,85 @@ class ChatRepository(
      * without resetting any Room tables, DataStore settings, or user/AI files.
      * Returns the new versionName if an upgrade from a previous version occurred.
      */
-    suspend fun checkAndRecordAppUpdate(versionCode: Int, versionName: String): String? {
+    enum class AppUpdateStatus {
+        UP_TO_DATE,
+        NOTICE,
+        FORCE_UPDATE_REQUIRED
+    }
+
+    data class AppUpdateResult(
+        val status: AppUpdateStatus,
+        val previousVersionName: String,
+        val currentVersionName: String,
+        val latestVersionName: String = "",
+        val patreonUrl: String = AppVersionPolicy.DEFAULT_PATREON_URL
+    )
+
+    suspend fun checkAppUpdateStatus(versionCode: Int, versionName: String): AppUpdateResult {
         configStore.migrateLegacyBaseModelIfNeeded()
         val current = configStore.configFlow.first()
         val prevCode = current.lastKnownVersionCode
-        val hasExistingUserData = prevCode == 0 && (
-            current.hasApiKey ||
-                current.hasUserProfile ||
-                chatDao.getSingleConversationsOnce().isNotEmpty() ||
-                chatDao.getAiProfileCount() > DefaultAiProfiles.defaults.size
-            )
-        val upgradedFromPrevious = (prevCode > 0 && versionCode > prevCode) ||
-            (hasExistingUserData && versionCode > 1)
+        val prevName = current.lastKnownVersionName.ifBlank { versionName }
 
-        if (prevCode != versionCode || current.lastKnownVersionName != versionName) {
-            configStore.recordCurrentAppVersion(versionCode, versionName)
+        val policy = remoteConfigService?.fetchAppVersionPolicy() ?: AppVersionPolicy(
+            minRequiredVersionCode = 1L,
+            latestVersionCode = versionCode.toLong(),
+            minRequiredVersionName = "0.1.0",
+            latestVersionName = versionName
+        )
+
+        val isBehindByRemoteConfig = policy.isTwoOrMoreVersionsBehind(versionCode, versionName)
+        val isBehindByLocalHistory = prevCode > 0 && (versionCode - prevCode >= 2)
+
+        if (isBehindByRemoteConfig || isBehindByLocalHistory) {
+            val targetLatest = policy.latestVersionName.ifBlank { versionName }
+            return AppUpdateResult(
+                status = AppUpdateStatus.FORCE_UPDATE_REQUIRED,
+                previousVersionName = prevName,
+                currentVersionName = versionName,
+                latestVersionName = targetLatest,
+                patreonUrl = policy.patreonUrl
+            )
         }
-        return if (upgradedFromPrevious) versionName else null
+
+        if (prevCode == 0) {
+            configStore.recordCurrentAppVersion(versionCode, versionName)
+            return AppUpdateResult(
+                status = AppUpdateStatus.UP_TO_DATE,
+                previousVersionName = versionName,
+                currentVersionName = versionName,
+                latestVersionName = policy.latestVersionName,
+                patreonUrl = policy.patreonUrl
+            )
+        }
+
+        if (versionCode > prevCode) {
+            configStore.recordCurrentAppVersion(versionCode, versionName)
+            return AppUpdateResult(
+                status = AppUpdateStatus.NOTICE,
+                previousVersionName = prevName,
+                currentVersionName = versionName,
+                latestVersionName = policy.latestVersionName,
+                patreonUrl = policy.patreonUrl
+            )
+        }
+
+        return AppUpdateResult(
+            status = AppUpdateStatus.UP_TO_DATE,
+            previousVersionName = prevName,
+            currentVersionName = versionName,
+            latestVersionName = policy.latestVersionName,
+            patreonUrl = policy.patreonUrl
+        )
+    }
+
+    suspend fun recordAppUpdateAcknowledged(versionCode: Int, versionName: String) {
+        configStore.recordCurrentAppVersion(versionCode, versionName)
+    }
+
+    suspend fun checkAndRecordAppUpdate(versionCode: Int, versionName: String): String? {
+        val result = checkAppUpdateStatus(versionCode, versionName)
+        return if (result.status == AppUpdateStatus.NOTICE) result.currentVersionName else null
     }
 
     // --- User Canvas Notebook ---
@@ -2387,7 +3051,8 @@ class ChatRepository(
         val config = configStore.configFlow.first()
         val profile = getProfileOrDefault(personaId)
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
-            DefaultAiProfiles.buildUserContextBlock(config)
+            DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildStatsSystemDirective(profile)
         return aiChatService.generateVisualNovelBeatRaw(
             config = config,
             characterSystemPrompt = systemPrompt,
@@ -2622,6 +3287,11 @@ class ChatRepository(
             relationshipProgress = deltaResult.updated.relationshipProgress,
             stage = nextStage
         )
+        recordMilestoneCalendarMemoriesIfCrossed(
+            profile = profile,
+            previousStats = currentSnap,
+            updatedStats = deltaResult.updated
+        )
 
         chatDao.upsertVirtualHomeCompanion(
             companion.copy(
@@ -2632,7 +3302,8 @@ class ChatRepository(
 
         val userDisplay = config.userName.trim().ifBlank { "Tú" }
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
-            DefaultAiProfiles.buildUserContextBlock(config)
+            DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildMilestoneToneNote(deltaResult.updated)
 
         val aiDialogue = aiChatService.generateVirtualHomeInteractionReply(
             config = config,
@@ -2647,6 +3318,7 @@ class ChatRepository(
                 aiName = profile.displayName(),
                 userName = userDisplay,
                 actionKey = actionKey,
+                relationshipProgress = deltaResult.updated.relationshipProgress,
                 hasBaby = companion.hasBaby,
                 babyName = companion.babyName
             )
@@ -2669,10 +3341,17 @@ class ChatRepository(
         aiName: String,
         userName: String,
         actionKey: String,
+        relationshipProgress: Int,
         hasBaby: Boolean,
         babyName: String
     ): String {
         val bName = babyName.ifBlank { "nuestro bebé" }
+        if (relationshipProgress >= RelationshipStatsSnapshot.MAX_RELATIONSHIP_PROGRESS && actionKey != "play_baby") {
+            return "Con el 200% en nuestro hogar te juro devoción eterna, $userName. Siempre estaré contigo pase lo que pase."
+        }
+        if (relationshipProgress > RelationshipStatsSnapshot.BASE_RELATIONSHIP_CAP && actionKey != "play_baby") {
+            return "Ya superamos el 100%, $userName… y cada día aquí contigo me hace querer dar el siguiente paso juntos."
+        }
         return when (actionKey) {
             "hug" -> "¡Ven aquí, $userName! Me encanta abrazarte así en nuestra casita."
             "tea" -> "Preparé este té calentito pensando en ti, $userName. Siéntate conmigo."
