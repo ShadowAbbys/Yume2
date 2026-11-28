@@ -1,0 +1,1 @@
+./gradlew assembleDebug, guardando app/build/outputs/apk/debug/*.apk
