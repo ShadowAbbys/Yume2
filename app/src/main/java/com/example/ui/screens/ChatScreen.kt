@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -63,6 +66,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -90,7 +94,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,6 +113,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -134,9 +141,16 @@ import com.example.ui.components.FormattedMessageText
 import com.example.ui.components.GlobalMacroPickerDialog
 import com.example.ui.components.GroupAvatar
 import com.example.ui.components.OfflineStorageModeDialog
+import com.example.ui.components.PendingVoicePreviewBar
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.RelationshipStatsSheet
+import com.example.ui.components.VoiceMessageBubbleContent
+import com.example.ui.components.VoiceRecordingComposerBar
 import com.example.ui.theme.NexoThemeTokens
+import com.example.voice.RecordedVoiceNote
+import com.example.voice.VoiceNotePlayer
+import com.example.voice.VoiceNoteRecorder
+import com.example.voice.formatVoiceDuration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -158,7 +172,7 @@ fun ChatScreen(
     showBackButton: Boolean,
     onBackClick: () -> Unit,
     onTargetMessageConsumed: () -> Unit,
-    onSendMessage: (String, String?) -> Unit,
+    onSendMessage: (String, String?, String?, Long, String) -> Unit,
     onPickChatImage: suspend (Uri) -> String? = { null },
     onTriggerGroupAiTurn: (String) -> Unit,
     onRetryLastTurn: () -> Unit,
@@ -188,8 +202,10 @@ fun ChatScreen(
     modifier: Modifier = Modifier
 ) {
     val extended = NexoThemeTokens.colors
+    val context = LocalContext.current
     var draftText by rememberSaveable(conversation?.id) { mutableStateOf("") }
     var pendingImagePath by rememberSaveable(conversation?.id) { mutableStateOf<String?>(null) }
+    var pendingVoiceNote by remember(conversation?.id) { mutableStateOf<RecordedVoiceNote?>(null) }
     var isPickingImage by remember { mutableStateOf(false) }
     var fullScreenImagePath by remember { mutableStateOf<String?>(null) }
     var selectedMessageId by remember { mutableStateOf<Long?>(null) }
@@ -209,6 +225,53 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val micPermissionDeniedMsg = stringResource(R.string.voice_mic_permission_needed)
+    val voiceTooShortMsg = stringResource(R.string.voice_too_short)
+    val voiceMessageLabel = stringResource(R.string.voice_message_label)
+
+    val voicePlayer = remember { VoiceNotePlayer() }
+    val voiceRecorder = remember {
+        VoiceNoteRecorder(
+            context = context,
+            onMaxDurationReached = { recorded ->
+                pendingVoiceNote?.let { old -> runCatching { File(old.filePath).delete() } }
+                pendingVoiceNote = recorded
+            },
+            onError = { errMsg ->
+                scope.launch { snackbarHostState.showSnackbar(errMsg) }
+            }
+        )
+    }
+    val isRecordingVoice by voiceRecorder.isRecording.collectAsState()
+    val recordingElapsedMs by voiceRecorder.elapsedMs.collectAsState()
+    val recordingAmplitudes by voiceRecorder.amplitudes.collectAsState()
+
+    DisposableEffect(conversation?.id) {
+        onDispose {
+            voiceRecorder.cancelRecording()
+            voicePlayer.stop()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            voiceRecorder.release()
+            voicePlayer.release()
+        }
+    }
+
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            voicePlayer.stop()
+            pendingVoiceNote?.let { old -> runCatching { File(old.filePath).delete() } }
+            pendingVoiceNote = null
+            voiceRecorder.startRecording()
+        } else {
+            scope.launch { snackbarHostState.showSnackbar(micPermissionDeniedMsg) }
+        }
+    }
+
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -530,7 +593,14 @@ fun ChatScreen(
                                                         ?: aiDisplayName
                                                     else -> aiDisplayName
                                                 }
-                                                "$who: ${msg.content}"
+                                                val bodyText = when {
+                                                    msg.content.isNotBlank() && !msg.audioPath.isNullOrBlank() ->
+                                                        "🎤 $voiceMessageLabel (${formatVoiceDuration(msg.audioDurationMs)})\n${msg.content}"
+                                                    !msg.audioPath.isNullOrBlank() ->
+                                                        "🎤 $voiceMessageLabel (${formatVoiceDuration(msg.audioDurationMs)})"
+                                                    else -> msg.content
+                                                }
+                                                "$who: $bodyText"
                                             }
                                         clipboard.setText(AnnotatedString(transcript))
                                         scope.launch {
@@ -885,119 +955,209 @@ fun ChatScreen(
                     }
                 }
 
-                Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    IconButton(
-                        onClick = {
-                            imagePickerLauncher.launch(
-                                PickVisualMediaRequest(
-                                    ActivityResultContracts.PickVisualMedia.ImageOnly
-                                )
-                            )
-                        },
-                        enabled = !isSending && !isPickingImage,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(extended.searchPillBg)
-                            .testTag("attach_image_button")
-                    ) {
-                        if (isPickingImage) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.AddPhotoAlternate,
-                                contentDescription = stringResource(R.string.chat_image_attach),
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-
-                    Box(
-                        contentAlignment = Alignment.CenterStart,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(24.dp))
-                            .background(extended.searchPillBg)
-                            .padding(horizontal = 18.dp, vertical = 12.dp)
-                    ) {
-                        if (draftText.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.message_placeholder),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        BasicTextField(
-                            value = draftText,
-                            onValueChange = { draftText = it },
-                            maxLines = 5,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = MaterialTheme.colorScheme.onBackground
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("message_input")
+                // Pending voice note preview
+                AnimatedVisibility(visible = pendingVoiceNote != null && !isRecordingVoice) {
+                    pendingVoiceNote?.let { note ->
+                        PendingVoicePreviewBar(
+                            voiceNote = note,
+                            voicePlayer = voicePlayer,
+                            onDiscard = {
+                                voicePlayer.stop()
+                                runCatching { File(note.filePath).delete() }
+                                pendingVoiceNote = null
+                            },
+                            onError = { err ->
+                                scope.launch { snackbarHostState.showSnackbar(err) }
+                            }
                         )
                     }
+                }
 
-                    val canSend = (draftText.isNotBlank() || !pendingImagePath.isNullOrBlank()) && !isSending
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (canSend) {
-                                    Brush.linearGradient(
-                                        listOf(
-                                            extended.bubbleOutgoingStart,
-                                            extended.bubbleOutgoingEnd
-                                        )
-                                    )
-                                } else {
-                                    SolidColor(extended.searchPillBg)
-                                }
-                            )
-                            .clickable(enabled = canSend) {
+                if (isRecordingVoice) {
+                    VoiceRecordingComposerBar(
+                        elapsedMs = recordingElapsedMs,
+                        amplitudes = recordingAmplitudes,
+                        onCancel = {
+                            voiceRecorder.cancelRecording()
+                        },
+                        onStopToPreview = {
+                            val recorded = voiceRecorder.stopRecording()
+                            if (recorded != null) {
+                                pendingVoiceNote?.let { old -> runCatching { File(old.filePath).delete() } }
+                                pendingVoiceNote = recorded
+                            } else {
+                                scope.launch { snackbarHostState.showSnackbar(voiceTooShortMsg) }
+                            }
+                        },
+                        onSendImmediately = {
+                            val recorded = voiceRecorder.stopRecording()
+                            if (recorded != null) {
                                 val messageToSend = draftText
                                 val attachedImage = pendingImagePath
                                 draftText = ""
                                 pendingImagePath = null
-                                onSendMessage(messageToSend, attachedImage)
+                                pendingVoiceNote = null
+                                onSendMessage(
+                                    messageToSend,
+                                    attachedImage,
+                                    recorded.filePath,
+                                    recorded.durationMs,
+                                    recorded.waveformCsv
+                                )
+                            } else {
+                                scope.launch { snackbarHostState.showSnackbar(voiceTooShortMsg) }
                             }
-                            .testTag("send_message_button")
+                        }
+                    )
+                } else {
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        if (isSending) {
-                            CircularProgressIndicator(
+                        IconButton(
+                            onClick = {
+                                imagePickerLauncher.launch(
+                                    PickVisualMediaRequest(
+                                        ActivityResultContracts.PickVisualMedia.ImageOnly
+                                    )
+                                )
+                            },
+                            enabled = !isSending && !isPickingImage,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(extended.searchPillBg)
+                                .testTag("attach_image_button")
+                        ) {
+                            if (isPickingImage) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.AddPhotoAlternate,
+                                    contentDescription = stringResource(R.string.chat_image_attach),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(extended.searchPillBg)
+                                .padding(horizontal = 18.dp, vertical = 12.dp)
+                        ) {
+                            if (draftText.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.message_placeholder),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            BasicTextField(
+                                value = draftText,
+                                onValueChange = { draftText = it },
+                                maxLines = 5,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    color = MaterialTheme.colorScheme.onBackground
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 modifier = Modifier
-                                    .size(18.dp)
-                                    .testTag("send_loading_indicator"),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary
+                                    .fillMaxWidth()
+                                    .testTag("message_input")
                             )
-                        } else {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = stringResource(R.string.send),
-                                tint = if (canSend) {
-                                    Color.White
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
+                        }
+
+                        val hasSendableContent =
+                            draftText.isNotBlank() || !pendingImagePath.isNullOrBlank() || pendingVoiceNote != null
+                        val canSend = hasSendableContent && !isSending
+                        val showMicButton = !hasSendableContent && !isSending
+
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        canSend -> Brush.linearGradient(
+                                            listOf(
+                                                extended.bubbleOutgoingStart,
+                                                extended.bubbleOutgoingEnd
+                                            )
+                                        )
+                                        showMicButton -> SolidColor(MaterialTheme.colorScheme.primaryContainer)
+                                        else -> SolidColor(extended.searchPillBg)
+                                    }
+                                )
+                                .clickable(enabled = canSend || showMicButton) {
+                                    if (showMicButton) {
+                                        val hasMicPermission = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (hasMicPermission) {
+                                            voicePlayer.stop()
+                                            pendingVoiceNote?.let { old -> runCatching { File(old.filePath).delete() } }
+                                            pendingVoiceNote = null
+                                            voiceRecorder.startRecording()
+                                        } else {
+                                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    } else {
+                                        val messageToSend = draftText
+                                        val attachedImage = pendingImagePath
+                                        val attachedVoice = pendingVoiceNote
+                                        draftText = ""
+                                        pendingImagePath = null
+                                        pendingVoiceNote = null
+                                        onSendMessage(
+                                            messageToSend,
+                                            attachedImage,
+                                            attachedVoice?.filePath,
+                                            attachedVoice?.durationMs ?: 0L,
+                                            attachedVoice?.waveformCsv.orEmpty()
+                                        )
+                                    }
+                                }
+                                .testTag(if (showMicButton) "record_voice_button" else "send_message_button")
+                        ) {
+                            when {
+                                isSending -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier
+                                            .size(18.dp)
+                                            .testTag("send_loading_indicator"),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                showMicButton -> {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Mic,
+                                        contentDescription = stringResource(R.string.voice_record_desc),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                else -> {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                                        contentDescription = stringResource(R.string.send),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1128,13 +1288,24 @@ fun ChatScreen(
                                     isHighlighted = isHighlighted,
                                     hasMessagesAfter = hasMessagesAfter,
                                     showSaveToCalendar = !isGroup,
+                                    voicePlayer = voicePlayer,
+                                    onVoiceError = { err ->
+                                        scope.launch { snackbarHostState.showSnackbar(err) }
+                                    },
                                     onTap = {
                                         selectedMessageId =
                                             if (selectedMessageId == msg.id) null else msg.id
                                     },
                                     onImageClick = { path -> fullScreenImagePath = path },
                                     onCopy = {
-                                        clipboard.setText(AnnotatedString(msg.content))
+                                        val copyText = msg.content.ifBlank {
+                                            if (!msg.audioPath.isNullOrBlank()) {
+                                                "🎤 $voiceMessageLabel (${formatVoiceDuration(msg.audioDurationMs)})"
+                                            } else {
+                                                ""
+                                            }
+                                        }
+                                        clipboard.setText(AnnotatedString(copyText))
                                         scope.launch { snackbarHostState.showSnackbar(copiedMessage) }
                                     },
                                     onEdit = {
@@ -1148,7 +1319,10 @@ fun ChatScreen(
                                     },
                                     onSaveToCalendar = {
                                         selectedMessageId = null
-                                        onSaveMomentToCalendar(msg.content)
+                                        val momentContent = msg.content.ifBlank {
+                                            "🎤 $voiceMessageLabel (${formatVoiceDuration(msg.audioDurationMs)})"
+                                        }
+                                        onSaveMomentToCalendar(momentContent)
                                         scope.launch { snackbarHostState.showSnackbar(calendarSavedMessage) }
                                     },
                                     onDelete = {
@@ -1181,6 +1355,10 @@ fun ChatScreen(
                                     isHighlighted = isHighlighted,
                                     hasMessagesAfter = hasMessagesAfter,
                                     showSaveToCalendar = !isGroup,
+                                    voicePlayer = voicePlayer,
+                                    onVoiceError = { err ->
+                                        scope.launch { snackbarHostState.showSnackbar(err) }
+                                    },
                                     onTap = {
                                         selectedMessageId =
                                             if (selectedMessageId == msg.id) null else msg.id
@@ -1482,6 +1660,8 @@ private fun OutgoingMessengerBubble(
     isHighlighted: Boolean,
     hasMessagesAfter: Boolean,
     showSaveToCalendar: Boolean,
+    voicePlayer: VoiceNotePlayer,
+    onVoiceError: (String) -> Unit,
     onTap: () -> Unit,
     onImageClick: (String) -> Unit,
     onCopy: () -> Unit,
@@ -1497,6 +1677,9 @@ private fun OutgoingMessengerBubble(
         topEnd = if (sameAsPrev) extended.bubbleInnerRadius else extended.bubbleOuterRadius,
         bottomEnd = if (sameAsNext) extended.bubbleInnerRadius else extended.bubbleOuterRadius
     )
+    val itemCount = (if (!message.imagePath.isNullOrBlank()) 1 else 0) +
+        (if (!message.audioPath.isNullOrBlank()) 1 else 0) +
+        (if (message.content.isNotBlank()) 1 else 0)
 
     Column(
         horizontalAlignment = Alignment.End,
@@ -1526,9 +1709,7 @@ private fun OutgoingMessengerBubble(
                 .testTag("user_message_bubble_${message.id}")
         ) {
             Column(
-                verticalArrangement = Arrangement.spacedBy(
-                    if (!message.imagePath.isNullOrBlank() && message.content.isNotBlank()) 8.dp else 0.dp
-                )
+                verticalArrangement = Arrangement.spacedBy(if (itemCount > 1) 8.dp else 0.dp)
             ) {
                 if (!message.imagePath.isNullOrBlank()) {
                     AsyncImage(
@@ -1541,6 +1722,18 @@ private fun OutgoingMessengerBubble(
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { onImageClick(message.imagePath) }
                             .testTag("message_image_${message.id}")
+                    )
+                }
+                if (!message.audioPath.isNullOrBlank()) {
+                    VoiceMessageBubbleContent(
+                        messageKey = "msg_${message.id}",
+                        audioPath = message.audioPath,
+                        audioDurationMs = message.audioDurationMs,
+                        audioWaveform = message.audioWaveform,
+                        isOutgoing = true,
+                        textColor = extended.bubbleOutgoingText,
+                        voicePlayer = voicePlayer,
+                        onError = onVoiceError
                     )
                 }
                 if (message.content.isNotBlank()) {
@@ -1706,6 +1899,8 @@ private fun IncomingMessengerBubble(
     isHighlighted: Boolean,
     hasMessagesAfter: Boolean,
     showSaveToCalendar: Boolean,
+    voicePlayer: VoiceNotePlayer,
+    onVoiceError: (String) -> Unit,
     onTap: () -> Unit,
     onImageClick: (String) -> Unit,
     onCopy: () -> Unit,
@@ -1721,6 +1916,9 @@ private fun IncomingMessengerBubble(
         topEnd = extended.bubbleOuterRadius,
         bottomEnd = extended.bubbleOuterRadius
     )
+    val itemCount = (if (!message.imagePath.isNullOrBlank()) 1 else 0) +
+        (if (!message.audioPath.isNullOrBlank()) 1 else 0) +
+        (if (message.content.isNotBlank()) 1 else 0)
 
     Column(
         horizontalAlignment = Alignment.Start,
@@ -1770,9 +1968,7 @@ private fun IncomingMessengerBubble(
                     .testTag("assistant_message_bubble_${message.id}")
             ) {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(
-                        if (!message.imagePath.isNullOrBlank() && message.content.isNotBlank()) 8.dp else 0.dp
-                    )
+                    verticalArrangement = Arrangement.spacedBy(if (itemCount > 1) 8.dp else 0.dp)
                 ) {
                     if (!message.imagePath.isNullOrBlank()) {
                         AsyncImage(
@@ -1785,6 +1981,18 @@ private fun IncomingMessengerBubble(
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable { onImageClick(message.imagePath) }
                                 .testTag("message_image_${message.id}")
+                        )
+                    }
+                    if (!message.audioPath.isNullOrBlank()) {
+                        VoiceMessageBubbleContent(
+                            messageKey = "msg_${message.id}",
+                            audioPath = message.audioPath,
+                            audioDurationMs = message.audioDurationMs,
+                            audioWaveform = message.audioWaveform,
+                            isOutgoing = false,
+                            textColor = extended.bubbleIncomingText,
+                            voicePlayer = voicePlayer,
+                            onError = onVoiceError
                         )
                     }
                     if (message.content.isNotBlank()) {

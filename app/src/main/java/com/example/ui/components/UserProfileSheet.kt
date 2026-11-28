@@ -27,9 +27,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.preferences.ApiConfig
-import com.example.data.remote.FirestoreSyncManager
+import com.example.data.remote.CloudSyncState
 import com.example.ui.theme.NexoThemeTokens
-import com.example.util.AuthManager
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
@@ -38,8 +37,14 @@ import kotlinx.coroutines.launch
 @Composable
 fun UserProfileSheet(
     currentConfig: ApiConfig,
+    firebaseUid: String? = Firebase.auth.currentUser?.uid,
+    cloudSyncState: CloudSyncState = CloudSyncState.Idle,
     onDismiss: () -> Unit,
     onPickPhoto: suspend (Uri) -> String?,
+    onGoogleSignIn: suspend () -> Result<Boolean> = { Result.failure(Exception("Not configured")) },
+    onGoogleSignOut: () -> Unit = {},
+    onSyncNow: () -> Unit = {},
+    onSetDeveloperMode: (Boolean) -> Unit = {},
     onSave: (name: String, username: String, avatarPath: String?, bannerPath: String?, aboutForAi: String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -59,8 +64,10 @@ fun UserProfileSheet(
         mutableStateOf(currentConfig.userAboutForAi)
     }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var isSigningIn by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showDeveloperPasswordDialog by remember { mutableStateOf(false) }
+    val currentUser = remember(firebaseUid) { Firebase.auth.currentUser }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -86,6 +93,47 @@ fun UserProfileSheet(
                 }
             }
         }
+    }
+
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            title = { Text(stringResource(R.string.auth_sign_out_confirm_title)) },
+            text = { Text(stringResource(R.string.auth_sign_out_confirm_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSignOutConfirm = false
+                        onGoogleSignOut()
+                    },
+                    modifier = Modifier.testTag("confirm_google_sign_out_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.auth_sign_out_cta),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSignOutConfirm = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showDeveloperPasswordDialog) {
+        val unlockedToastText = stringResource(R.string.profile_developer_unlocked_toast)
+        DeveloperConsolePasswordDialog(
+            title = stringResource(R.string.profile_developer_password_title),
+            subtitle = stringResource(R.string.profile_developer_password_subtitle),
+            onDismiss = { showDeveloperPasswordDialog = false },
+            onAuthenticated = {
+                showDeveloperPasswordDialog = false
+                onSetDeveloperMode(true)
+                Toast.makeText(context, unlockedToastText, Toast.LENGTH_LONG).show()
+            }
+        )
     }
 
     ModalBottomSheet(
@@ -132,95 +180,153 @@ fun UserProfileSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.CloudDone,
+                            imageVector = when (cloudSyncState) {
+                                is CloudSyncState.Error -> Icons.Rounded.CloudOff
+                                is CloudSyncState.Syncing -> Icons.Rounded.CloudSync
+                                else -> Icons.Rounded.CloudDone
+                            },
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = if (cloudSyncState is CloudSyncState.Error) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = stringResource(R.string.account_sync_title),
+                            text = stringResource(R.string.account_section_title),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
 
-                    val user = currentUser
-                    if (user != null) {
+                    if (!firebaseUid.isNullOrBlank()) {
+                        val accountLabel = currentUser?.email
+                            ?: currentConfig.accountEmail.takeIf { it.isNotBlank() }
+                            ?: currentUser?.displayName
+                            ?: currentConfig.accountDisplayName.takeIf { it.isNotBlank() }
+                            ?: "Google"
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 4.dp)
+                                .padding(top = 2.dp)
                         ) {
                             Text(
-                                text = "${stringResource(R.string.signed_in_as)} ${user.email ?: user.displayName ?: "Google User"}",
+                                text = "${stringResource(R.string.signed_in_as)} $accountLabel",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            Text(
+                                text = stringResource(R.string.account_sync_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            val syncStatusText = when (cloudSyncState) {
+                                is CloudSyncState.Syncing -> stringResource(R.string.account_syncing)
+                                is CloudSyncState.Synced -> stringResource(R.string.account_synced)
+                                is CloudSyncState.Error -> stringResource(R.string.account_sync_error, cloudSyncState.message)
+                                CloudSyncState.Idle -> stringResource(R.string.cloud_sync_active)
+                            }
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
+                                if (cloudSyncState is CloudSyncState.Syncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                }
                                 Text(
-                                    text = "✓ ${stringResource(R.string.cloud_sync_active)}",
+                                    text = syncStatusText,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(modifier = Modifier.weight(1f))
-                                OutlinedButton(
-                                    onClick = {
-                                        scope.launch {
-                                            AuthManager.signOut()
-                                            currentUser = null
-                                            Toast.makeText(context, "Sesión de Google cerrada", Toast.LENGTH_SHORT).show()
-                                        }
+                                    color = if (cloudSyncState is CloudSyncState.Error) {
+                                        MaterialTheme.colorScheme.error
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
                                     },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedButton(
+                                    onClick = onSyncNow,
+                                    enabled = cloudSyncState !is CloudSyncState.Syncing,
                                     shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.height(36.dp)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .testTag("cloud_sync_now_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Sync,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(R.string.account_sync_now),
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { showSignOutConfirm = true },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .height(40.dp)
+                                        .testTag("google_sign_out_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Logout,
                                         contentDescription = null,
-                                        modifier = Modifier.size(14.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text(stringResource(R.string.google_sign_out), style = MaterialTheme.typography.labelMedium)
+                                    Text(
+                                        text = stringResource(R.string.auth_sign_out_cta),
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
                                 }
                             }
                         }
                     } else {
+                        Text(
+                            text = stringResource(R.string.account_sync_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Button(
                             onClick = {
                                 scope.launch {
                                     isSigningIn = true
-                                    val result = AuthManager.signInWithGoogle(context)
+                                    val result = onGoogleSignIn()
                                     isSigningIn = false
                                     if (result.isSuccess) {
-                                        currentUser = Firebase.auth.currentUser
-                                        currentUser?.let { u ->
-                                            if (name.isBlank()) {
-                                                name = u.displayName ?: "Usuario"
-                                            }
-                                            if (username.isBlank()) {
-                                                username = u.email?.substringBefore("@").orEmpty()
-                                            }
-                                            FirestoreSyncManager.syncUserData(
-                                                context = context,
-                                                profileName = name,
-                                                username = username,
-                                                avatarPath = avatarPath,
-                                                bannerPath = bannerPath,
-                                                aboutForAi = aboutForAi
-                                            )
-                                        }
-                                        Toast.makeText(context, "¡Sesión iniciada con Google correctamente!", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            "¡Sesión iniciada y cuenta sincronizada!",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     } else {
-                                        Toast.makeText(context, "No se pudo iniciar sesión con Google", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(
+                                            context,
+                                            "No se pudo iniciar sesión con Google",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
                                     }
                                 }
                             },
+                            enabled = !isSigningIn,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary
@@ -230,14 +336,26 @@ fun UserProfileSheet(
                                 .height(44.dp)
                                 .testTag("google_sign_in_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Login,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (isSigningIn) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Login,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (isSigningIn) "Iniciando sesión..." else stringResource(R.string.google_sign_in),
+                                text = if (isSigningIn) {
+                                    stringResource(R.string.auth_signing_in)
+                                } else {
+                                    stringResource(R.string.google_sign_in)
+                                },
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -360,6 +478,11 @@ fun UserProfileSheet(
                     .testTag("user_profile_name_input")
             )
 
+            val isDev = currentConfig.isDeveloperMode
+            val canChangeUser = com.example.data.preferences.ApiConfigStore.canChangeUsername(currentConfig.lastUsernameChangedAt, isDev)
+            val daysRemaining = com.example.data.preferences.ApiConfigStore.getDaysUntilNextUsernameChange(currentConfig.lastUsernameChangedAt, isDev)
+            val isUsernameOnCooldown = !canChangeUser
+
             OutlinedTextField(
                 value = username,
                 onValueChange = { raw ->
@@ -373,13 +496,56 @@ fun UserProfileSheet(
                 label = { Text(stringResource(R.string.profile_username_label)) },
                 placeholder = { Text(stringResource(R.string.profile_username_hint)) },
                 prefix = { Text("@") },
-                supportingText = { Text(stringResource(R.string.profile_username_helper)) },
+                supportingText = {
+                    when {
+                        isDev -> {
+                            Text(
+                                text = stringResource(R.string.username_cooldown_dev_override),
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        isUsernameOnCooldown -> {
+                            Text(
+                                text = stringResource(R.string.username_cooldown_hint, daysRemaining),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        else -> {
+                            Text(stringResource(R.string.profile_username_helper))
+                        }
+                    }
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = extended.subtleBorder
+                    focusedBorderColor = if (isUsernameOnCooldown) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = if (isUsernameOnCooldown) MaterialTheme.colorScheme.error.copy(alpha = 0.5f) else extended.subtleBorder
                 ),
+                trailingIcon = {
+                    if (isUsernameOnCooldown) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else if (isDev) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                        ) {
+                            Text(
+                                text = "DEV",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("user_profile_username_input")
@@ -402,6 +568,91 @@ fun UserProfileSheet(
                     .testTag("user_profile_about_input")
             )
 
+            // Developer access card
+            val disabledToastText = stringResource(R.string.profile_developer_disabled_toast)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (currentConfig.isDeveloperMode) {
+                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+                },
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    if (currentConfig.isDeveloperMode) {
+                        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+                    } else {
+                        extended.subtleBorder
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_sheet_developer_access_card")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Code,
+                        contentDescription = null,
+                        tint = if (currentConfig.isDeveloperMode) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.profile_developer_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(
+                                if (currentConfig.isDeveloperMode) {
+                                    R.string.profile_developer_unlocked_subtitle
+                                } else {
+                                    R.string.profile_developer_locked_subtitle
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (currentConfig.isDeveloperMode) {
+                        TextButton(
+                            onClick = {
+                                onSetDeveloperMode(false)
+                                Toast.makeText(context, disabledToastText, Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("profile_sheet_developer_disable_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.profile_developer_disable_cta),
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { showDeveloperPasswordDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("profile_sheet_developer_unlock_button")
+                        ) {
+                            Text(stringResource(R.string.profile_developer_unlock_cta))
+                        }
+                    }
+                }
+            }
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -416,17 +667,15 @@ fun UserProfileSheet(
                 }
                 Button(
                     onClick = {
-                        scope.launch {
-                            if (Firebase.auth.currentUser != null) {
-                                FirestoreSyncManager.syncUserData(
-                                    context = context,
-                                    profileName = name,
-                                    username = username,
-                                    avatarPath = avatarPath,
-                                    bannerPath = bannerPath,
-                                    aboutForAi = aboutForAi
-                                )
-                            }
+                        val requestedChange = username.trim() != currentConfig.userUsername.trim()
+                        if (requestedChange && !canChangeUser) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.username_cooldown_error, daysRemaining),
+                                Toast.LENGTH_LONG
+                            ).show()
+                            onSave(name, currentConfig.userUsername, avatarPath, bannerPath, aboutForAi)
+                        } else {
                             onSave(name, username, avatarPath, bannerPath, aboutForAi)
                         }
                     },

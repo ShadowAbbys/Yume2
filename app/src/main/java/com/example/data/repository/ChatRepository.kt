@@ -38,11 +38,13 @@ import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.ChatWallpaperScaleMode
 import com.example.data.preferences.OfflineChatStorageMode
 import com.example.data.preferences.ThemeMode
+import com.example.data.preferences.UserProfileSaveResult
 import com.example.data.remote.AiChatService
 import com.example.data.remote.AppVersionPolicy
 import com.example.data.remote.FirebaseRemoteConfigService
 import com.example.macro.MacroNotificationHelper
 import com.example.voice.VoiceBank
+import com.example.voice.formatVoiceDuration
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
@@ -230,6 +232,7 @@ class ChatRepository(
     val allAiDiaryPagesFlow: Flow<List<AiDiaryPageEntity>> = chatDao.observeAllAiDiaryPages()
     val allVirtualHomeCompanionsFlow: Flow<List<VirtualHomeCompanionEntity>> =
         chatDao.observeAllVirtualHomeCompanions()
+    val messagesChangeTokenFlow: Flow<String> = chatDao.observeMessagesChangeToken()
 
     fun observeCalendarEventsForPersona(personaId: String): Flow<List<CalendarEventEntity>> =
         chatDao.observeCalendarEventsForPersona(personaId)
@@ -782,11 +785,15 @@ class ChatRepository(
     suspend fun sendMessage(
         conversationId: Long,
         rawText: String,
-        imagePath: String? = null
+        imagePath: String? = null,
+        audioPath: String? = null,
+        audioDurationMs: Long = 0L,
+        audioWaveform: String = ""
     ): Result<Unit> {
         val text = rawText.trim()
         val cleanImage = imagePath?.takeIf { it.isNotBlank() }
-        if (text.isBlank() && cleanImage == null) return Result.success(Unit)
+        val cleanAudio = audioPath?.takeIf { it.isNotBlank() }
+        if (text.isBlank() && cleanImage == null && cleanAudio == null) return Result.success(Unit)
 
         val config = configStore.configFlow.first()
         val conversation = chatDao.getConversation(conversationId)
@@ -799,16 +806,23 @@ class ChatRepository(
                 role = MessageRole.USER,
                 content = text,
                 timestamp = now,
-                imagePath = cleanImage
+                imagePath = cleanImage,
+                audioPath = cleanAudio,
+                audioDurationMs = audioDurationMs.coerceAtLeast(0L),
+                audioWaveform = audioWaveform
             )
         )
 
         val previewSnippet = when {
+            cleanAudio != null && text.isBlank() -> "🎤 Mensaje de voz (${formatVoiceDuration(audioDurationMs)})"
+            cleanAudio != null -> "🎤 ${text.replace('\n', ' ')}"
             cleanImage != null && text.isBlank() -> "📷 Imagen"
             cleanImage != null -> "📷 ${text.replace('\n', ' ')}"
             else -> text.replace('\n', ' ')
         }
-        val titleSource = text.ifBlank { "📷 Imagen" }.replace('\n', ' ')
+        val titleSource = text.ifBlank {
+            if (cleanAudio != null) "🎤 Nota de voz" else "📷 Imagen"
+        }.replace('\n', ' ')
         val updatedTitle = if (!conversation.isGroup && !conversation.isVisualNovel &&
             conversation.title == conversation.personaName
         ) {
@@ -845,7 +859,9 @@ class ChatRepository(
             onSuccess = { rawReply ->
                 val outcome = applyCalendarAndStatsDirectivesInternal(
                     profile = profile,
-                    userText = text.ifBlank { "[Imagen enviada]" },
+                    userText = text.ifBlank {
+                        if (cleanAudio != null) "[Mensaje de voz (${formatVoiceDuration(audioDurationMs)})]" else "[Imagen enviada]"
+                    },
                     rawReply = rawReply,
                     userMessageId = userMessageId,
                     persistBaseEffects = !conversation.isOfflineOnly
@@ -914,17 +930,22 @@ class ChatRepository(
         val mappedTurns = rawHistory.map { msg ->
             when {
                 msg.role == MessageRole.USER -> {
-                    val textBody = if (msg.content.isBlank() && !msg.imagePath.isNullOrBlank()) {
-                        "[Tú]: (Imagen adjunta)"
-                    } else {
-                        "[Tú]: ${msg.content}"
+                    val textBody = when {
+                        msg.content.isBlank() && !msg.audioPath.isNullOrBlank() ->
+                            "[Tú]: (Mensaje de voz de ${formatVoiceDuration(msg.audioDurationMs)})"
+                        msg.content.isBlank() && !msg.imagePath.isNullOrBlank() ->
+                            "[Tú]: (Imagen adjunta)"
+                        else -> "[Tú]: ${msg.content}"
                     }
                     MessageEntity(
                         conversationId = conversationId,
                         role = MessageRole.USER,
                         content = textBody,
                         timestamp = msg.timestamp,
-                        imagePath = msg.imagePath
+                        imagePath = msg.imagePath,
+                        audioPath = msg.audioPath,
+                        audioDurationMs = msg.audioDurationMs,
+                        audioWaveform = msg.audioWaveform
                     )
                 }
                 msg.senderPersonaId == targetProfile.id -> {
@@ -933,7 +954,10 @@ class ChatRepository(
                         role = MessageRole.ASSISTANT,
                         content = msg.content,
                         timestamp = msg.timestamp,
-                        imagePath = msg.imagePath
+                        imagePath = msg.imagePath,
+                        audioPath = msg.audioPath,
+                        audioDurationMs = msg.audioDurationMs,
+                        audioWaveform = msg.audioWaveform
                     )
                 }
                 else -> {
@@ -945,7 +969,10 @@ class ChatRepository(
                         role = MessageRole.USER,
                         content = "[$speakerName]: ${msg.content}",
                         timestamp = msg.timestamp,
-                        imagePath = msg.imagePath
+                        imagePath = msg.imagePath,
+                        audioPath = msg.audioPath,
+                        audioDurationMs = msg.audioDurationMs,
+                        audioWaveform = msg.audioWaveform
                     )
                 }
             }
@@ -956,11 +983,15 @@ class ChatRepository(
         for (turn in mappedTurns) {
             val prev = mergedHistory.lastOrNull()
             if (prev != null && prev.role == turn.role &&
-                (prev.imagePath == null || turn.imagePath == null)
+                (prev.imagePath == null || turn.imagePath == null) &&
+                (prev.audioPath == null || turn.audioPath == null)
             ) {
                 mergedHistory[mergedHistory.lastIndex] = prev.copy(
                     content = "${prev.content}\n\n${turn.content}".trim(),
-                    imagePath = prev.imagePath ?: turn.imagePath
+                    imagePath = prev.imagePath ?: turn.imagePath,
+                    audioPath = prev.audioPath ?: turn.audioPath,
+                    audioDurationMs = if (prev.audioPath != null) prev.audioDurationMs else turn.audioDurationMs,
+                    audioWaveform = prev.audioWaveform.ifBlank { turn.audioWaveform }
                 )
             } else {
                 mergedHistory.add(turn)
@@ -1005,7 +1036,9 @@ class ChatRepository(
             onSuccess = { rawReply ->
                 val outcome = applyCalendarAndStatsDirectivesInternal(
                     profile = targetProfile,
-                    userText = lastUserText.ifBlank { "[Imagen]" },
+                    userText = lastUserText.ifBlank {
+                        if (!lastUserMsg?.audioPath.isNullOrBlank()) "[Mensaje de voz]" else "[Imagen]"
+                    },
                     rawReply = rawReply,
                     userMessageId = lastUserMsg?.id,
                     accumulateOnExisting = true,
@@ -1149,6 +1182,10 @@ class ChatRepository(
         }
         if (lastMsg.role == MessageRole.USER) {
             val snippet = when {
+                !lastMsg.audioPath.isNullOrBlank() && lastMsg.content.isBlank() ->
+                    "🎤 Mensaje de voz (${formatVoiceDuration(lastMsg.audioDurationMs)})"
+                !lastMsg.audioPath.isNullOrBlank() ->
+                    "🎤 ${lastMsg.content.replace('\n', ' ')}"
                 !lastMsg.imagePath.isNullOrBlank() && lastMsg.content.isBlank() -> "📷 Imagen"
                 !lastMsg.imagePath.isNullOrBlank() -> "📷 ${lastMsg.content.replace('\n', ' ')}"
                 else -> lastMsg.content.replace('\n', ' ')
@@ -1191,7 +1228,10 @@ class ChatRepository(
         val remainingIds = remaining.map { it.id }.toSet()
         existingBeforeRewind
             .filter { !remainingIds.contains(it.id) }
-            .forEach { AvatarStorage.deleteChatImageIfOwned(it.imagePath) }
+            .forEach {
+                AvatarStorage.deleteChatImageIfOwned(it.imagePath)
+                AvatarStorage.deleteChatAudioIfOwned(it.audioPath)
+            }
         val conv = chatDao.getConversation(conversationId) ?: return
         val lastMsg = remaining.lastOrNull { it.role != MessageRole.ERROR }
         val preview = buildPreviewForLastMessage(conv, lastMsg)
@@ -1207,6 +1247,7 @@ class ChatRepository(
         val target = chatDao.getMessageById(messageId)
         chatDao.deleteMessageById(messageId)
         AvatarStorage.deleteChatImageIfOwned(target?.imagePath)
+        AvatarStorage.deleteChatAudioIfOwned(target?.audioPath)
         val remaining = chatDao.getMessagesOnce(conversationId)
         val conv = chatDao.getConversation(conversationId) ?: return
         val lastMsg = remaining.lastOrNull { it.role != MessageRole.ERROR }
@@ -1222,6 +1263,7 @@ class ChatRepository(
     suspend fun clearConversationMessages(conversationId: Long) {
         chatDao.getMessagesOnce(conversationId).forEach {
             AvatarStorage.deleteChatImageIfOwned(it.imagePath)
+            AvatarStorage.deleteChatAudioIfOwned(it.audioPath)
         }
         chatDao.deleteMessagesForConversation(conversationId)
         chatDao.getConversation(conversationId)?.let { conv ->
@@ -1277,6 +1319,7 @@ class ChatRepository(
     suspend fun deleteConversation(conversationId: Long) {
         chatDao.getMessagesOnce(conversationId).forEach {
             AvatarStorage.deleteChatImageIfOwned(it.imagePath)
+            AvatarStorage.deleteChatAudioIfOwned(it.audioPath)
         }
         chatDao.deleteConversationById(conversationId)
     }
@@ -1304,6 +1347,25 @@ class ChatRepository(
 
     suspend fun setAppLanguage(language: AppLanguage) {
         configStore.setAppLanguage(language)
+    }
+
+    suspend fun setDeveloperMode(enabled: Boolean) {
+        configStore.setDeveloperMode(enabled)
+    }
+
+    suspend fun setForceJustAiOnLaunch(enabled: Boolean) {
+        configStore.setForceJustAiOnLaunch(enabled)
+    }
+
+    suspend fun resolveMostUsedAi(): com.example.data.local.MostUsedAiInfo {
+        val profiles = chatDao.getAllAiProfilesOnce()
+        val usageCounts = chatDao.getPersonaMessageUsageCounts()
+        val conversations = chatDao.getAllConversationsOnce()
+        return com.example.data.local.EasterEggLogic.resolveMostUsedAi(
+            profiles = profiles,
+            usageCounts = usageCounts,
+            conversations = conversations
+        )
     }
 
     suspend fun generateEphemeralSingleReply(
@@ -1349,17 +1411,22 @@ class ChatRepository(
         val mappedTurns = validHistory.map { msg ->
             when {
                 msg.role == MessageRole.USER -> {
-                    val textBody = if (msg.content.isBlank() && !msg.imagePath.isNullOrBlank()) {
-                        "[Tú]: (Imagen adjunta)"
-                    } else {
-                        "[Tú]: ${msg.content}"
+                    val textBody = when {
+                        msg.content.isBlank() && !msg.audioPath.isNullOrBlank() ->
+                            "[Tú]: (Mensaje de voz de ${formatVoiceDuration(msg.audioDurationMs)})"
+                        msg.content.isBlank() && !msg.imagePath.isNullOrBlank() ->
+                            "[Tú]: (Imagen adjunta)"
+                        else -> "[Tú]: ${msg.content}"
                     }
                     MessageEntity(
                         conversationId = conversation.id,
                         role = MessageRole.USER,
                         content = textBody,
                         timestamp = msg.timestamp,
-                        imagePath = msg.imagePath
+                        imagePath = msg.imagePath,
+                        audioPath = msg.audioPath,
+                        audioDurationMs = msg.audioDurationMs,
+                        audioWaveform = msg.audioWaveform
                     )
                 }
                 msg.senderPersonaId == targetProfile.id -> {
@@ -1368,7 +1435,10 @@ class ChatRepository(
                         role = MessageRole.ASSISTANT,
                         content = msg.content,
                         timestamp = msg.timestamp,
-                        imagePath = msg.imagePath
+                        imagePath = msg.imagePath,
+                        audioPath = msg.audioPath,
+                        audioDurationMs = msg.audioDurationMs,
+                        audioWaveform = msg.audioWaveform
                     )
                 }
                 else -> {
@@ -1380,7 +1450,10 @@ class ChatRepository(
                         role = MessageRole.USER,
                         content = "[$speakerName]: ${msg.content}",
                         timestamp = msg.timestamp,
-                        imagePath = msg.imagePath
+                        imagePath = msg.imagePath,
+                        audioPath = msg.audioPath,
+                        audioDurationMs = msg.audioDurationMs,
+                        audioWaveform = msg.audioWaveform
                     )
                 }
             }
@@ -1390,11 +1463,15 @@ class ChatRepository(
         for (turn in mappedTurns) {
             val prev = mergedHistory.lastOrNull()
             if (prev != null && prev.role == turn.role &&
-                (prev.imagePath == null || turn.imagePath == null)
+                (prev.imagePath == null || turn.imagePath == null) &&
+                (prev.audioPath == null || turn.audioPath == null)
             ) {
                 mergedHistory[mergedHistory.lastIndex] = prev.copy(
                     content = "${prev.content}\n\n${turn.content}".trim(),
-                    imagePath = prev.imagePath ?: turn.imagePath
+                    imagePath = prev.imagePath ?: turn.imagePath,
+                    audioPath = prev.audioPath ?: turn.audioPath,
+                    audioDurationMs = if (prev.audioPath != null) prev.audioDurationMs else turn.audioDurationMs,
+                    audioWaveform = prev.audioWaveform.ifBlank { turn.audioWaveform }
                 )
             } else {
                 mergedHistory.add(turn)
@@ -1597,12 +1674,12 @@ class ChatRepository(
         avatarPath: String?,
         bannerPath: String?,
         aboutForAi: String
-    ) {
+    ): UserProfileSaveResult {
         val current = configStore.configFlow.first()
         if (current.userAvatarPath != null && current.userAvatarPath != avatarPath) {
             AvatarStorage.deleteAvatarFileIfOwned(current.userAvatarPath)
         }
-        configStore.saveUserProfile(
+        return configStore.saveUserProfile(
             name = name,
             username = username,
             avatarPath = avatarPath,
@@ -2124,6 +2201,7 @@ class ChatRepository(
         relationshipProgress: Int,
         stage: String,
         botUserPerception: String,
+        isNsfwAllowed: Boolean,
         tagline: String,
         personality: String,
         behaviorInstructions: String
@@ -2138,6 +2216,7 @@ class ChatRepository(
             relationshipProgress = safeProgress,
             stage = stage,
             botUserPerception = botUserPerception.trim(),
+            isNsfwAllowed = isNsfwAllowed,
             tagline = tagline.trim().ifBlank { "Personaje de roleplay" },
             personality = personality.trim(),
             behaviorInstructions = behaviorInstructions.trim()
@@ -2362,7 +2441,7 @@ class ChatRepository(
         )
 
         val isBehindByRemoteConfig = policy.isTwoOrMoreVersionsBehind(versionCode, versionName)
-        val isBehindByLocalHistory = prevCode > 0 && (versionCode - prevCode >= 2)
+        val isBehindByLocalHistory = prevCode > versionCode && (prevCode - versionCode >= 2)
 
         if (isBehindByRemoteConfig || isBehindByLocalHistory) {
             val targetLatest = policy.latestVersionName.ifBlank { versionName }

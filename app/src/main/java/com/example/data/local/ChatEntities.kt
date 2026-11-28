@@ -61,6 +61,7 @@ data class AiProfileEntity(
     val disgust: Int = 0,
     val relationshipProgress: Int = 10,
     val botUserPerception: String = "",
+    val isNsfwAllowed: Boolean = false,
     val isBuiltIn: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -112,6 +113,9 @@ data class MessageEntity(
     val statProgressDelta: Int = 0,
     val hasStatDelta: Boolean = false,
     val imagePath: String? = null,
+    val audioPath: String? = null,
+    val audioDurationMs: Long = 0L,
+    val audioWaveform: String = "",
     val choicesJson: String = "[]",
     val sceneMood: String = "",
     val sceneLocation: String = ""

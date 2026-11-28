@@ -18,6 +18,7 @@ import kotlin.math.roundToInt
 object AvatarStorage {
     private const val AVATAR_DIR = "ai_avatars"
     private const val CHAT_IMAGE_DIR = "chat_images"
+    private const val CHAT_AUDIO_DIR = "chat_audio"
     private const val CHAT_WALLPAPER_DIR = "chat_wallpapers"
     private const val VIRTUAL_HOME_DIR = "virtual_home"
 
@@ -164,6 +165,49 @@ object AvatarStorage {
         }
     }
 
+    fun createChatAudioFile(context: Context): File {
+        val dir = File(context.filesDir, CHAT_AUDIO_DIR).apply { mkdirs() }
+        return File(dir, "voice_${UUID.randomUUID()}.m4a")
+    }
+
+    suspend fun deleteChatAudioIfOwned(path: String?) = withContext(Dispatchers.IO) {
+        if (path.isNullOrBlank()) return@withContext
+        runCatching {
+            val file = File(path)
+            if (file.exists() && file.parentFile?.name == CHAT_AUDIO_DIR) {
+                file.delete()
+            }
+        }
+    }
+
+    fun encodeAudioFileToBase64(path: String?, maxBytes: Int = 6_000_000): String? {
+        if (path.isNullOrBlank()) return null
+        val file = File(path)
+        if (!file.exists() || !file.isFile) return null
+        val len = file.length()
+        if (len <= 0L || len > maxBytes) return null
+        return runCatching {
+            Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
+    suspend fun encodeChatAudioToCloudDataUri(
+        path: String?,
+        maxChars: Int = 360_000
+    ): String? = withContext(Dispatchers.IO) {
+        val clean = path?.trim()?.takeIf { it.isNotBlank() } ?: return@withContext null
+        if (clean.startsWith("data:audio/", ignoreCase = true)) {
+            return@withContext if (clean.length <= maxChars + 64) clean else null
+        }
+        val file = File(clean)
+        if (!file.exists() || !file.isFile) return@withContext null
+        val rawBytes = runCatching { file.readBytes() }.getOrNull() ?: return@withContext null
+        if (rawBytes.isEmpty()) return@withContext null
+        val encoded = Base64.encodeToString(rawBytes, Base64.NO_WRAP)
+        val uri = "data:audio/mp4;base64,$encoded"
+        uri.takeIf { it.length <= maxChars + 64 }
+    }
+
     suspend fun copyPickedChatWallpaperToInternal(
         context: Context,
         sourceUri: Uri,
@@ -241,14 +285,15 @@ object AvatarStorage {
         base64: String?,
         subDir: String,
         fileNamePrefix: String,
-        isPng: Boolean = false
+        isPng: Boolean = false,
+        extensionOverride: String? = null
     ): String? = withContext(Dispatchers.IO) {
         if (base64.isNullOrBlank()) return@withContext null
         runCatching {
             val bytes = Base64.decode(base64, Base64.DEFAULT)
             if (bytes.isEmpty()) return@withContext null
             val dir = File(context.filesDir, subDir).apply { mkdirs() }
-            val ext = if (isPng) "png" else "jpg"
+            val ext = extensionOverride ?: if (isPng) "png" else "jpg"
             val dest = File(dir, "${fileNamePrefix}.$ext")
             dest.writeBytes(bytes)
             dest.absolutePath
@@ -340,7 +385,60 @@ object AvatarStorage {
 
     const val SYNC_DIR_AVATARS = AVATAR_DIR
     const val SYNC_DIR_CHAT_IMAGES = CHAT_IMAGE_DIR
+    const val SYNC_DIR_CHAT_AUDIO = CHAT_AUDIO_DIR
+    const val SYNC_DIR_WALLPAPERS = CHAT_WALLPAPER_DIR
     const val SYNC_DIR_VIRTUAL_HOME = VIRTUAL_HOME_DIR
+
+    suspend fun decodeCloudDataUriToFile(
+        context: Context,
+        source: String?,
+        subDir: String,
+        fileNamePrefix: String
+    ): String? = withContext(Dispatchers.IO) {
+        val clean = source?.trim()?.takeIf { it.isNotBlank() } ?: return@withContext null
+        if (clean.startsWith("http://", ignoreCase = true) ||
+            clean.startsWith("https://", ignoreCase = true)
+        ) {
+            return@withContext clean
+        }
+        val (extOverride, isPng, rawBase64) = when {
+            clean.startsWith("data:audio/", ignoreCase = true) -> {
+                val commaIdx = clean.indexOf(',')
+                if (commaIdx < 0 || commaIdx >= clean.lastIndex) return@withContext null
+                val header = clean.substring(0, commaIdx).lowercase()
+                val ext = when {
+                    header.contains("aac") -> "aac"
+                    header.contains("wav") -> "wav"
+                    header.contains("mpeg") || header.contains("mp3") -> "mp3"
+                    else -> "m4a"
+                }
+                Triple(ext, false, clean.substring(commaIdx + 1))
+            }
+            clean.startsWith("data:image/", ignoreCase = true) -> {
+                val commaIdx = clean.indexOf(',')
+                if (commaIdx < 0 || commaIdx >= clean.lastIndex) return@withContext null
+                val header = clean.substring(0, commaIdx).lowercase()
+                Triple(null, header.contains("png"), clean.substring(commaIdx + 1))
+            }
+            else -> Triple(null, false, clean)
+        }
+        saveSyncBase64ToFile(
+            context = context,
+            base64 = rawBase64,
+            subDir = subDir,
+            fileNamePrefix = fileNamePrefix,
+            isPng = isPng,
+            extensionOverride = extOverride
+        )
+    }
+
+    suspend fun clearAllUserMediaForAccountSwitch(context: Context) = withContext(Dispatchers.IO) {
+        listOf(AVATAR_DIR, CHAT_IMAGE_DIR, CHAT_AUDIO_DIR, CHAT_WALLPAPER_DIR, VIRTUAL_HOME_DIR).forEach { dirName ->
+            runCatching {
+                File(context.filesDir, dirName).deleteRecursively()
+            }
+        }
+    }
 
     private fun decodeScaledBitmapFromUri(
         context: Context,

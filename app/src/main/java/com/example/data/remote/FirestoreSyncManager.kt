@@ -36,7 +36,7 @@ import java.util.UUID
 
 object FirestoreSyncManager {
     private const val TAG = "FirestoreSync"
-    private const val FALLBACK_DB_ID = "ai-studio-android-yume2-02bff34c-d983-4314-88ba-cd925dbc393d"
+    private const val FALLBACK_DB_ID = "ai-studio-android-yume2-dbb69fb2-07bc-4aea-b6ff-aaef577ae9e3"
 
     fun getDatabaseId(context: Context): String {
         return try {
@@ -126,13 +126,19 @@ object FirestoreSyncManager {
             user.displayName?.trim()?.takeIf { it.isNotBlank() }
                 ?: user.email?.substringBefore("@")
                 ?: "Usuario"
-        }
-        val cleanUsername = com.example.data.preferences.ApiConfigStore.sanitizeUsername(username)
-        val portablePhoto = AvatarStorage.encodeAvatarForCloudDataUri(avatarPath).orEmpty()
+        }.take(120)
+        val cleanUsername = ApiConfigStore.sanitizeUsername(username).take(60)
+        val cleanAbout = aboutForAi.trim().take(4000)
+        val cleanEmail = (user.email ?: "").take(200)
+        val portablePhoto = AvatarStorage.encodeAvatarForCloudDataUri(
+            path = avatarPath,
+            maxDimension = 256,
+            maxChars = 100_000
+        ).orEmpty()
         val portableBanner = AvatarStorage.encodeAvatarForCloudDataUri(
             path = bannerPath,
             maxDimension = 640,
-            maxChars = 160_000
+            maxChars = 140_000
         ).orEmpty()
         try {
             val db = getFirestore(context)
@@ -142,16 +148,20 @@ object FirestoreSyncManager {
             val prefMap = mapOf(
                 "userName" to resolvedName,
                 "userUsername" to cleanUsername,
-                "userAvatarPath" to (avatarPath ?: ""),
-                "userBannerPath" to (bannerPath ?: ""),
-                "userAboutForAi" to aboutForAi,
-                "email" to (user.email ?: ""),
+                "userAvatarPath" to (avatarPath ?: "").take(1200),
+                "userBannerPath" to (bannerPath ?: "").take(1200),
+                "userAboutForAi" to cleanAbout,
+                "email" to cleanEmail,
                 "displayName" to resolvedName,
                 "username" to cleanUsername,
                 "photoUrl" to portablePhoto,
-                "updatedAt" to System.currentTimeMillis()
+                "userFullBodyDataUri" to portableBanner,
+                "updatedAt" to System.currentTimeMillis(),
+                "cloudUpdatedAt" to FieldValue.serverTimestamp()
             )
-            userRef.collection("preferences").document("config").set(prefMap).await()
+            userRef.collection("preferences").document("config")
+                .set(prefMap, SetOptions.merge())
+                .await()
 
             db.runTransaction { transaction ->
                 val snapshot = transaction.get(profileRef)
@@ -162,10 +172,10 @@ object FirestoreSyncManager {
                     "userId" to uid,
                     "displayName" to resolvedName,
                     "username" to cleanUsername,
-                    "email" to (user.email ?: ""),
+                    "email" to cleanEmail,
                     "photoUrl" to portablePhoto,
                     "bannerPath" to portableBanner,
-                    "aboutForAi" to aboutForAi,
+                    "aboutForAi" to cleanAbout,
                     "followersList" to followers,
                     "followingList" to following,
                     "followersCount" to followers.size,

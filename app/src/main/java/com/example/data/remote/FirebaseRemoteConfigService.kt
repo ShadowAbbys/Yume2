@@ -89,9 +89,9 @@ class FirebaseRemoteConfigService(private val context: Context) {
                 setDefaultsAsync(
                     mapOf(
                         KEY_MIN_REQUIRED_VERSION_CODE to 1L,
-                        KEY_LATEST_VERSION_CODE to 4L,
+                        KEY_LATEST_VERSION_CODE to 5L,
                         KEY_MIN_REQUIRED_VERSION_NAME to "0.1.0",
-                        KEY_LATEST_VERSION_NAME to "0.1.2",
+                        KEY_LATEST_VERSION_NAME to "0.2.5",
                         KEY_PATREON_URL to AppVersionPolicy.DEFAULT_PATREON_URL
                     )
                 )
@@ -105,9 +105,9 @@ class FirebaseRemoteConfigService(private val context: Context) {
     suspend fun fetchAppVersionPolicy(): AppVersionPolicy {
         val config = remoteConfig ?: return AppVersionPolicy(
             minRequiredVersionCode = 1L,
-            latestVersionCode = 4L,
+            latestVersionCode = 5L,
             minRequiredVersionName = "0.1.0",
-            latestVersionName = "0.1.2"
+            latestVersionName = "0.2.5"
         )
 
         return try {
@@ -117,14 +117,14 @@ class FirebaseRemoteConfigService(private val context: Context) {
                         val minCode = config.getLong(KEY_MIN_REQUIRED_VERSION_CODE)
                         val latestCode = config.getLong(KEY_LATEST_VERSION_CODE)
                         val minName = config.getString(KEY_MIN_REQUIRED_VERSION_NAME).ifBlank { "0.1.0" }
-                        val latestName = config.getString(KEY_LATEST_VERSION_NAME).ifBlank { "0.1.2" }
+                        val latestName = config.getString(KEY_LATEST_VERSION_NAME).ifBlank { "0.2.5" }
                         val patreonUrl = config.getString(KEY_PATREON_URL).ifBlank {
                             AppVersionPolicy.DEFAULT_PATREON_URL
                         }
 
                         val policy = AppVersionPolicy(
                             minRequiredVersionCode = if (minCode > 0) minCode else 1L,
-                            latestVersionCode = if (latestCode > 0) latestCode else 4L,
+                            latestVersionCode = if (latestCode > 0) latestCode else 5L,
                             minRequiredVersionName = minName,
                             latestVersionName = latestName,
                             patreonUrl = patreonUrl
@@ -138,9 +138,9 @@ class FirebaseRemoteConfigService(private val context: Context) {
             Log.e(TAG, "Error fetching Firebase Remote Config, returning default policy", e)
             AppVersionPolicy(
                 minRequiredVersionCode = 1L,
-                latestVersionCode = 4L,
+                latestVersionCode = 5L,
                 minRequiredVersionName = "0.1.0",
-                latestVersionName = "0.1.2"
+                latestVersionName = "0.2.5"
             )
         }
     }

@@ -3,6 +3,7 @@ package com.example.data.remote
 import com.example.data.local.AvatarStorage
 import com.example.data.local.MessageEntity
 import com.example.data.local.MessageRole
+import com.example.voice.formatVoiceDuration
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.GenAiException
@@ -167,6 +168,15 @@ class LocalNanoAiService {
             FeatureStatus.AVAILABLE -> Unit
         }
 
+        val lastAudioMsg = history.lastOrNull()
+        if (lastAudioMsg != null && !lastAudioMsg.audioPath.isNullOrBlank() && lastAudioMsg.content.isBlank()) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    "Gemini Nano sin conexión solo admite texto e imágenes. Cambia a Gemini en la nube u OpenAI para que la IA escuche mensajes de voz."
+                )
+            )
+        }
+
         val prompt = buildNanoPrompt(systemPrompt, history)
         val recentImageMsg = history.takeLast(2).lastOrNull { !it.imagePath.isNullOrBlank() }
         val bitmap = AvatarStorage.loadScaledBitmapForAi(recentImageMsg?.imagePath, maxDimension = 768)
@@ -232,7 +242,11 @@ class LocalNanoAiService {
                 earlierTurns.forEach { msg ->
                     val speaker = if (msg.role == MessageRole.USER) "Usuario" else "Personaje"
                     val body = msg.content.trim().ifBlank {
-                        if (!msg.imagePath.isNullOrBlank()) "[Imagen enviada]" else ""
+                        when {
+                            !msg.audioPath.isNullOrBlank() -> "[Mensaje de voz (${formatVoiceDuration(msg.audioDurationMs)})]"
+                            !msg.imagePath.isNullOrBlank() -> "[Imagen enviada]"
+                            else -> ""
+                        }
                     }
                     append("$speaker: ${body.take(280)}\n")
                 }
@@ -245,10 +259,12 @@ class LocalNanoAiService {
                     "Contexto"
                 }
                 val body = lastMessage.content.trim().ifBlank {
-                    if (!lastMessage.imagePath.isNullOrBlank()) {
-                        "Observa la imagen adjunta y responde en personaje."
-                    } else {
-                        ""
+                    when {
+                        !lastMessage.audioPath.isNullOrBlank() ->
+                            "[Mensaje de voz (${formatVoiceDuration(lastMessage.audioDurationMs)})]"
+                        !lastMessage.imagePath.isNullOrBlank() ->
+                            "Observa la imagen adjunta y responde en personaje."
+                        else -> ""
                     }
                 }
                 append("## $label\n")

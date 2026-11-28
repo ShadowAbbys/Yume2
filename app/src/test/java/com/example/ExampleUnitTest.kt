@@ -47,4 +47,27 @@ class ExampleUnitTest {
     assertTrue(policy.isTwoOrMoreVersionsBehind(currentCode = 3, currentName = "0.1.3"))
     assertFalse(policy.isTwoOrMoreVersionsBehind(currentCode = 5, currentName = "0.1.5"))
   }
+
+  @Test
+  fun `username cooldown enforces 15 days for normal users and exempts developers`() {
+    val now = System.currentTimeMillis()
+    val fiveDaysAgo = now - (5L * 24 * 60 * 60 * 1000L)
+    val sixteenDaysAgo = now - (16L * 24 * 60 * 60 * 1000L)
+
+    // Never changed before -> allowed
+    assertTrue(com.example.data.preferences.ApiConfigStore.canChangeUsername(0L, isDeveloper = false))
+    assertEquals(0, com.example.data.preferences.ApiConfigStore.getDaysUntilNextUsernameChange(0L, isDeveloper = false))
+
+    // Changed 5 days ago, regular user -> blocked
+    assertFalse(com.example.data.preferences.ApiConfigStore.canChangeUsername(fiveDaysAgo, isDeveloper = false))
+    assertEquals(10, com.example.data.preferences.ApiConfigStore.getDaysUntilNextUsernameChange(fiveDaysAgo, isDeveloper = false))
+
+    // Changed 5 days ago, developer -> allowed anytime
+    assertTrue(com.example.data.preferences.ApiConfigStore.canChangeUsername(fiveDaysAgo, isDeveloper = true))
+    assertEquals(0, com.example.data.preferences.ApiConfigStore.getDaysUntilNextUsernameChange(fiveDaysAgo, isDeveloper = true))
+
+    // Changed 16 days ago, regular user -> allowed
+    assertTrue(com.example.data.preferences.ApiConfigStore.canChangeUsername(sixteenDaysAgo, isDeveloper = false))
+    assertEquals(0, com.example.data.preferences.ApiConfigStore.getDaysUntilNextUsernameChange(sixteenDaysAgo, isDeveloper = false))
+  }
 }

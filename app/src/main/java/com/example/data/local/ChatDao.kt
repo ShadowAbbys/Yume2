@@ -156,6 +156,32 @@ interface ChatDao {
     @Query("SELECT * FROM conversations WHERE isGroup = 0 AND isVisualNovel = 0 ORDER BY updatedAt DESC, id DESC")
     suspend fun getSingleConversationsOnce(): List<ConversationEntity>
 
+    @Query(
+        """
+        SELECT
+            CASE
+                WHEN m.senderPersonaId IS NOT NULL AND TRIM(m.senderPersonaId) != '' THEN m.senderPersonaId
+                ELSE c.personaId
+            END AS personaId,
+            COUNT(*) AS messageCount,
+            MAX(m.timestamp) AS lastUsedAt
+        FROM messages m
+        INNER JOIN conversations c ON m.conversationId = c.id
+        WHERE m.role IN ('user', 'assistant')
+          AND (
+              (m.senderPersonaId IS NOT NULL AND TRIM(m.senderPersonaId) != '')
+              OR (c.isGroup = 0 AND TRIM(c.personaId) != '')
+          )
+        GROUP BY
+            CASE
+                WHEN m.senderPersonaId IS NOT NULL AND TRIM(m.senderPersonaId) != '' THEN m.senderPersonaId
+                ELSE c.personaId
+            END
+        ORDER BY messageCount DESC, lastUsedAt DESC
+        """
+    )
+    suspend fun getPersonaMessageUsageCounts(): List<PersonaUsageCount>
+
     @Query("UPDATE messages SET conversationId = :toConversationId WHERE conversationId = :fromConversationId")
     suspend fun moveMessagesToConversation(fromConversationId: Long, toConversationId: Long)
 
@@ -262,7 +288,7 @@ interface ChatDao {
     @Query(
         "UPDATE ai_profiles SET affection = :affection, disgust = :disgust, " +
             "relationshipProgress = :relationshipProgress, relationshipStage = :stage, " +
-            "botUserPerception = :botUserPerception, tagline = :tagline, " +
+            "botUserPerception = :botUserPerception, isNsfwAllowed = :isNsfwAllowed, tagline = :tagline, " +
             "personality = :personality, behaviorInstructions = :behaviorInstructions, " +
             "updatedAt = :updatedAt WHERE id = :personaId"
     )
@@ -273,6 +299,7 @@ interface ChatDao {
         relationshipProgress: Int,
         stage: String,
         botUserPerception: String,
+        isNsfwAllowed: Boolean,
         tagline: String,
         personality: String,
         behaviorInstructions: String,
@@ -348,6 +375,14 @@ interface ChatDao {
 
     @Query("SELECT * FROM messages")
     suspend fun getAllMessagesOnce(): List<MessageEntity>
+
+    @Query(
+        "SELECT COUNT(*) || ':' || COALESCE(MAX(id), 0) || ':' || " +
+            "COALESCE(SUM(LENGTH(content)), 0) || ':' || " +
+            "COALESCE(SUM(isEdited), 0) || ':' || " +
+            "COALESCE(SUM(hasStatDelta), 0) FROM messages"
+    )
+    fun observeMessagesChangeToken(): Flow<String>
 
     @Query("SELECT * FROM calendar_events")
     suspend fun getAllCalendarEventsOnce(): List<CalendarEventEntity>

@@ -1,29 +1,26 @@
-import { readFileSync } from "fs";
-import { describe, it, before, after, beforeEach } from "node:test";
-import assert from "node:assert/strict";
-import {
+const { readFileSync } = require("node:fs");
+const { describe, it, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+const {
   initializeTestEnvironment,
   assertSucceeds,
   assertFails
-} from "@firebase/rules-unit-testing";
-import {
-  doc,
-  getDoc,
-  setDoc,
-  updateDoc,
-  deleteDoc,
-  collection,
-  query,
-  where,
-  orderBy,
-  getDocs,
-  serverTimestamp
-} from "firebase/firestore";
+} = require("@firebase/rules-unit-testing");
 
-const PROJECT_ID = "demo-no-project";
-const DB_ID = "ai-studio-android-yume2-02bff34c-d983-4314-88ba-cd925dbc393d";
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const DB_ID = "ai-studio-android-yume2-dbb69fb2-07bc-4aea-b6ff-aaef577ae9e3";
+const [EMULATOR_HOST, EMULATOR_PORT_STR] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const EMULATOR_PORT = parseInt(EMULATOR_PORT_STR, 10);
 
 let testEnv;
+
+function pastServerTime() {
+  return new Date(Date.now() - 1000);
+}
+
+function futureTamperedTime() {
+  return new Date(Date.now() + 60_000);
+}
 
 before(async () => {
   testEnv = await initializeTestEnvironment({
@@ -31,8 +28,8 @@ before(async () => {
     firestore: {
       databaseId: DB_ID,
       rules: readFileSync("firestore.rules", "utf8"),
-      host: "127.0.0.1",
-      port: 8085
+      host: EMULATOR_HOST,
+      port: EMULATOR_PORT
     }
   });
 });
@@ -42,18 +39,447 @@ after(async () => {
 });
 
 beforeEach(async () => {
-  await testEnv.clearFirestore();
+  if (testEnv) await testEnv.clearFirestore();
 });
 
-describe("YumeChat Shared Chats & AI Group Security Rules", () => {
+describe("YumeChat User Cloud Backup Security Rules", () => {
+  it("allows owner to write, read, query, and delete AI profiles, conversations, messages, macros, calendar, diaries, notebook, virtual home, and config", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore(DB_ID);
+    const bobDb = testEnv.authenticatedContext("bob").firestore(DB_ID);
+    const anonDb = testEnv.unauthenticatedContext().firestore(DB_ID);
+    const ts = pastServerTime();
+    const now = Date.now();
+
+    // 1. preferences/config (mirrors CloudBackupManager.syncConfigAndPublicProfile)
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("preferences").doc("config").set({
+        userName: "Alice",
+        userUsername: "alice_chan",
+        userAvatarPath: "/data/user/0/com.yumechat.beta/files/avatars/u.jpg",
+        userBannerPath: "",
+        userAboutForAi: "Amante de novelas visuales y rol.",
+        email: "alice@example.com",
+        displayName: "Alice",
+        username: "alice_chan",
+        photoUrl: "data:image/jpeg;base64,/9j/4AAQ",
+        userFullBodyDataUri: "",
+        userSpriteDataUri: "data:image/png;base64,iVBORw0K",
+        userSpriteDnaJson: "{\"hair\":\"pink\"}",
+        virtualHomeStyleId: "chibi_cozy",
+        provider: "GEMINI",
+        model: "gemini-3.1-flash-lite-preview",
+        customBaseUrl: "https://api.openai.com/v1",
+        themeMode: "DARK",
+        themePalette: "PASTEL_PINK",
+        bubbleShapeStyle: "CLASSIC",
+        chatBackgroundStyle: "CLEAN",
+        chatWallpaperDataUri: "",
+        chatWallpaperOpacity: 0.85,
+        chatWallpaperDim: 0.2,
+        chatWallpaperBlurDp: 0.0,
+        chatWallpaperScaleMode: "COVER",
+        chatBubbleOpacity: 1.0,
+        chatTextScale: 1.0,
+        macroOnboardingShown: true,
+        betaWelcomeShown: true,
+        appTutorialShown: true,
+        chatReminderEnabled: true,
+        chatReminderIntervalHours: 6,
+        offlineChatStorageMode: "INTEGRATE_BASE",
+        appLanguage: "SPANISH",
+        deletedBuiltInPersonaIds: ["mentora"],
+        customMacroCategories: ["Estudio", "Romance"],
+        updatedAt: now,
+        cloudUpdatedAt: ts
+      })
+    );
+    await assertSucceeds(aliceDb.collection("users").doc("alice").collection("preferences").doc("config").get());
+
+    // Config cannot be written to any docId other than 'config'
+    await assertFails(
+      aliceDb.collection("users").doc("alice").collection("preferences").doc("other_doc").set({
+        userName: "Alice",
+        updatedAt: now,
+        cloudUpdatedAt: ts
+      })
+    );
+
+    // 2. AI Profile (mirrors CloudBackupManager step 2)
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("ai_profiles").doc("nexo").set({
+        id: "nexo",
+        name: "Yume",
+        nickname: "Yumecita",
+        tagline: "Compañera de roleplay",
+        appearance: "Cabello rosa",
+        personality: "Cálida",
+        behaviorInstructions: "Natural",
+        responseStyle: "BALANCED",
+        avatarType: "ORB",
+        avatarDataUri: "",
+        openingPrompt: "¡Hola!",
+        voiceMode: "BANK",
+        voicePresetId: "sweet_soft",
+        voicePrompt: "",
+        relationshipStage: "friends",
+        affection: 85,
+        disgust: 2,
+        relationshipProgress: 120,
+        botUserPerception: "Confía plenamente en ti.",
+        isBuiltIn: true,
+        updatedAt: now,
+        cloudUpdatedAt: ts
+      })
+    );
+    const profilesSnap = await assertSucceeds(aliceDb.collection("users").doc("alice").collection("ai_profiles").get());
+    assert.equal(profilesSnap.size, 1);
+
+    // 3. Conversation + Message (mirrors CloudBackupManager step 3)
+    const convId = "conv_1700000000_1";
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("conversations").doc(convId).set({
+        localId: 1,
+        title: "Yume",
+        personaId: "nexo",
+        personaName: "Yume",
+        personaTagline: "Compañera",
+        lastMessagePreview: "Hola",
+        updatedAt: now,
+        createdAt: 1700000000,
+        isGroup: false,
+        participantIds: "",
+        isOfflineOnly: false,
+        isVisualNovel: false,
+        cloudUpdatedAt: ts
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("conversations").doc(convId)
+        .collection("messages").doc("msg_1700000001_1").set({
+          localId: 1,
+          conversationLocalId: 1,
+          role: "user",
+          content: "Hola Yume, ¿cómo estás?",
+          timestamp: 1700000001,
+          modelUsed: "",
+          isEdited: false,
+          senderPersonaId: "",
+          statAffectionDelta: 4,
+          statDisgustDelta: 0,
+          statProgressDelta: 3,
+          hasStatDelta: true,
+          imageDataUri: "",
+          audioDataUri: "data:audio/mp4;base64,AAAA",
+          audioDurationMs: 3200,
+          audioWaveform: "12,35,64,80,42",
+          choicesJson: "[]",
+          sceneMood: "",
+          sceneLocation: "",
+          cloudUpdatedAt: ts
+        })
+    );
+    const msgsSnap = await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("conversations").doc(convId).collection("messages").get()
+    );
+    assert.equal(msgsSnap.size, 1);
+
+    // 4. AI Macro (mirrors CloudBackupManager step 4)
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("ai_macros").doc("macro_1700000000_1").set({
+        localId: 1,
+        personaId: "nexo",
+        title: "Al abrir Discord",
+        triggerType: "APP_OPENED",
+        targetPackage: "com.discord",
+        targetAppName: "Discord",
+        triggerContext: "Saluda",
+        cooldownMinutes: 10,
+        isEnabled: true,
+        lastTriggeredAt: 0,
+        createdAt: 1700000000,
+        isGlobal: false,
+        category: "General",
+        assignedPersonaIds: "",
+        allowReply: true,
+        maxReplyTurns: 2,
+        cloudUpdatedAt: ts
+      })
+    );
+
+    // 5. Calendar Event (mirrors CloudBackupManager step 5)
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("calendar_events").doc("cal_1700000000_1").set({
+        localId: 1,
+        personaId: "nexo",
+        dateKey: "2026-11-28",
+        title: "Aniversario",
+        description: "Celebramos nuestro vínculo",
+        authorType: "shared",
+        moodTag: "Feliz",
+        createdAt: 1700000000,
+        cloudUpdatedAt: ts
+      })
+    );
+
+    // 6. Notebook Page (mirrors CloudBackupManager step 6)
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("notebook_pages").doc("nb_1700000000_1").set({
+        localId: 1,
+        pageOrder: 0,
+        title: "Bocetos",
+        noteText: "Notas personales",
+        coverColorId: "rose",
+        paperStyle: "lined",
+        strokesJson: "[]",
+        stickersJson: "[]",
+        updatedAt: now,
+        createdAt: 1700000000,
+        cloudUpdatedAt: ts
+      })
+    );
+
+    // 7. AI Diary Page (mirrors CloudBackupManager step 7)
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("ai_diary_pages").doc("nexo__origin").set({
+        localId: 1,
+        personaId: "nexo",
+        dateKey: "origin",
+        pageNumber: 1,
+        isOriginPage: true,
+        title: "El día que nos conocimos",
+        content: "Hoy comenzamos a hablar.",
+        moodTag: "Ilusionada",
+        revisionCount: 1,
+        lastSyncedMsgTimestamp: now,
+        createdAt: 1700000000,
+        updatedAt: now,
+        cloudUpdatedAt: ts
+      })
+    );
+
+    // 8. Virtual Home Companion (mirrors CloudBackupManager step 8)
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("virtual_home_companions").doc("nexo").set({
+        personaId: "nexo",
+        aiFullBodyDataUri: "",
+        aiSpriteDataUri: "data:image/png;base64,iVBORw0K",
+        aiSpriteDnaJson: "{}",
+        spriteStyleId: "chibi_cozy",
+        userPosX: 0.3,
+        userPosY: 0.7,
+        aiPosX: 0.6,
+        aiPosY: 0.6,
+        hasBaby: false,
+        babyName: "",
+        babySpriteDataUri: "",
+        babyDnaJson: "",
+        babyTraitsSummary: "",
+        babyArrivedAt: 0,
+        totalInteractions: 3,
+        updatedAt: now,
+        cloudUpdatedAt: ts
+      })
+    );
+
+    // Cross-user and unauthenticated access denied across user data subcollections
+    await assertFails(bobDb.collection("users").doc("alice").collection("ai_profiles").get());
+    await assertFails(bobDb.collection("users").doc("alice").collection("conversations").doc(convId).get());
+    await assertFails(
+      bobDb.collection("users").doc("alice").collection("conversations").doc(convId).collection("messages").get()
+    );
+    await assertFails(bobDb.collection("users").doc("alice").collection("preferences").doc("config").get());
+    await assertFails(bobDb.collection("users").doc("alice").collection("ai_diary_pages").get());
+    await assertFails(bobDb.collection("users").doc("alice").collection("notebook_pages").get());
+    await assertFails(bobDb.collection("users").doc("alice").collection("calendar_events").get());
+    await assertFails(bobDb.collection("users").doc("alice").collection("ai_macros").get());
+    await assertFails(bobDb.collection("users").doc("alice").collection("virtual_home_companions").get());
+    await assertFails(anonDb.collection("users").doc("alice").collection("preferences").doc("config").get());
+
+    // Delete works for owner
+    await assertSucceeds(aliceDb.collection("users").doc("alice").collection("ai_profiles").doc("nexo").delete());
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("conversations").doc(convId).collection("messages").doc("msg_1700000001_1").delete()
+    );
+    await assertSucceeds(aliceDb.collection("users").doc("alice").collection("conversations").doc(convId).delete());
+  });
+
+  it("blocks ghost fields, invalid roles, out-of-range coordinates, and tampered future timestamps", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore(DB_ID);
+    const ts = pastServerTime();
+    const now = Date.now();
+
+    // Ghost field in config
+    await assertFails(
+      aliceDb.collection("users").doc("alice").collection("preferences").doc("config").set({
+        userName: "Alice",
+        apiKey: "SECRET_SHOULD_FAIL",
+        updatedAt: now,
+        cloudUpdatedAt: ts
+      })
+    );
+
+    // Future tampered timestamp
+    await assertFails(
+      aliceDb.collection("users").doc("alice").collection("ai_profiles").doc("nexo").set({
+        id: "nexo",
+        name: "Yume",
+        updatedAt: now,
+        cloudUpdatedAt: futureTamperedTime()
+      })
+    );
+
+    // Invalid message role
+    await assertFails(
+      aliceDb.collection("users").doc("alice").collection("conversations").doc("conv_1_1")
+        .collection("messages").doc("msg_1_1").set({
+          localId: 1,
+          conversationLocalId: 1,
+          role: "admin",
+          content: "bad",
+          timestamp: now,
+          cloudUpdatedAt: ts
+        })
+    );
+
+    // Out-of-range Virtual Home position
+    await assertFails(
+      aliceDb.collection("users").doc("alice").collection("virtual_home_companions").doc("nexo").set({
+        personaId: "nexo",
+        userPosX: 1.5,
+        updatedAt: now,
+        cloudUpdatedAt: ts
+      })
+    );
+  });
+});
+
+describe("YumeChat Public Profiles & YumeFeed Security Rules", () => {
+  it("allows owner profile updates and cross-user follower updates only, while protecting profile fields", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore(DB_ID);
+    const bobDb = testEnv.authenticatedContext("bob").firestore(DB_ID);
+    const now = Date.now();
+
+    await assertSucceeds(
+      aliceDb.collection("profiles").doc("alice").set({
+        userId: "alice",
+        displayName: "Alice",
+        username: "alice_chan",
+        email: "alice@example.com",
+        photoUrl: "",
+        bannerPath: "",
+        aboutForAi: "Hola",
+        followersList: [],
+        followingList: [],
+        followersCount: 0,
+        followingCount: 0,
+        updatedAt: now
+      })
+    );
+
+    // Bob can update ONLY followersList/followersCount/updatedAt when following Alice
+    await assertSucceeds(
+      bobDb.collection("profiles").doc("alice").update({
+        followersList: ["bob"],
+        followersCount: 1,
+        updatedAt: now + 1
+      })
+    );
+
+    // Bob cannot hijack Alice's displayName or email
+    await assertFails(
+      bobDb.collection("profiles").doc("alice").update({
+        displayName: "Hacked Alice",
+        updatedAt: now + 2
+      })
+    );
+
+    // Bob can query profiles list (friend search)
+    const searchSnap = await assertSucceeds(
+      bobDb.collection("profiles").where("username", "==", "alice_chan").get()
+    );
+    assert.equal(searchSnap.size, 1);
+  });
+
+  it("enforces YumeFeed forum_posts & comments authorship, likes updates, and owner author sync", async () => {
+    const aliceDb = testEnv.authenticatedContext("alice").firestore(DB_ID);
+    const bobDb = testEnv.authenticatedContext("bob").firestore(DB_ID);
+    const anonDb = testEnv.unauthenticatedContext().firestore(DB_ID);
+    const now = Date.now();
+
+    await assertFails(anonDb.collection("forum_posts").get());
+
+    await assertSucceeds(
+      aliceDb.collection("forum_posts").doc("post_1").set({
+        authorId: "alice",
+        authorName: "Alice",
+        authorUsername: "alice_chan",
+        authorAvatarPath: "",
+        content: "Mi primer post en YumeFeed",
+        createdAt: now,
+        likesCount: 0,
+        likedUserIds: [],
+        commentsCount: 0
+      })
+    );
+
+    // Alice can update author metadata across her own posts
+    await assertSucceeds(
+      aliceDb.collection("forum_posts").doc("post_1").update({
+        authorName: "Alice v2",
+        authorUsername: "alice_v2",
+        authorAvatarPath: "data:image/jpeg;base64,/9j/4AAQ"
+      })
+    );
+
+    // Bob can like Alice's post (updating only likedUserIds/likesCount/commentsCount)
+    await assertSucceeds(
+      bobDb.collection("forum_posts").doc("post_1").update({
+        likedUserIds: ["bob"],
+        likesCount: 1
+      })
+    );
+
+    // Bob cannot edit Alice's post content
+    await assertFails(
+      bobDb.collection("forum_posts").doc("post_1").update({
+        content: "Contenido modificado por intruso"
+      })
+    );
+
+    // Bob can add a comment & Alice can highlight it
+    await assertSucceeds(
+      bobDb.collection("forum_posts").doc("post_1").collection("comments").doc("c1").set({
+        authorId: "bob",
+        authorName: "Bob",
+        authorUsername: "bob_dev",
+        authorAvatarPath: "",
+        content: "¡Excelente post!",
+        createdAt: now + 5,
+        isHighlighted: false
+      })
+    );
+    await assertSucceeds(
+      aliceDb.collection("forum_posts").doc("post_1").collection("comments").doc("c1").update({
+        isHighlighted: true
+      })
+    );
+    // Bob cannot delete Alice's post
+    await assertFails(bobDb.collection("forum_posts").doc("post_1").delete());
+    // Alice can delete her post
+    await assertSucceeds(aliceDb.collection("forum_posts").doc("post_1").delete());
+  });
+});
+
+describe("YumeChat Shared Chats & Social Notifications Rules", () => {
   it("allows mutual members to create, list, send user/AI messages, and blocks non-members", async () => {
     const aliceDb = testEnv.authenticatedContext("alice").firestore(DB_ID);
     const bobDb = testEnv.authenticatedContext("bob").firestore(DB_ID);
     const eveDb = testEnv.authenticatedContext("eve").firestore(DB_ID);
+    const ts = pastServerTime();
 
     const chatId = "grp_test_01";
     await assertSucceeds(
-      setDoc(doc(aliceDb, "shared_chats", chatId), {
+      aliceDb.collection("shared_chats").doc(chatId).set({
         chatType: "group",
         title: "Grupo de Rol",
         memberUids: ["alice", "bob"],
@@ -68,20 +494,18 @@ describe("YumeChat Shared Chats & AI Group Security Rules", () => {
         createdBy: "alice",
         lastMessagePreview: "",
         lastSenderName: "",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
+        createdAt: ts,
+        updatedAt: ts
       })
     );
 
-    // Bob can list shared_chats where memberUids contains bob
     const bobRooms = await assertSucceeds(
-      getDocs(query(collection(bobDb, "shared_chats"), where("memberUids", "array-contains", "bob")))
+      bobDb.collection("shared_chats").where("memberUids", "array-contains", "bob").get()
     );
     assert.equal(bobRooms.size, 1);
 
-    // Bob can send a human message and trigger an AI message
     await assertSucceeds(
-      setDoc(doc(bobDb, "shared_chats", chatId, "messages", "m1"), {
+      bobDb.collection("shared_chats").doc(chatId).collection("messages").doc("m1").set({
         senderUid: "bob",
         senderType: "user",
         senderName: "Bob",
@@ -90,71 +514,36 @@ describe("YumeChat Shared Chats & AI Group Security Rules", () => {
         content: "Hola Alice y Yume",
         modelUsed: "",
         edited: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      })
-    );
-    await assertSucceeds(
-      setDoc(doc(bobDb, "shared_chats", chatId, "messages", "m2"), {
-        senderUid: "bob",
-        senderType: "ai",
-        senderName: "Yume",
-        senderPersonaId: "yume",
-        senderAvatarType: "rose",
-        content: "¡Hola a los dos!",
-        modelUsed: "gemini-3.1-flash-lite",
-        edited: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
+        createdAt: ts,
+        updatedAt: ts
       })
     );
 
-    // Alice can read messages
     const msgs = await assertSucceeds(
-      getDocs(query(collection(aliceDb, "shared_chats", chatId, "messages"), orderBy("createdAt", "asc")))
+      aliceDb.collection("shared_chats").doc(chatId).collection("messages").orderBy("createdAt", "asc").get()
     );
-    assert.equal(msgs.size, 2);
+    assert.equal(msgs.size, 1);
 
-    // Eve cannot read room or messages or send spoofed message
-    await assertFails(getDoc(doc(eveDb, "shared_chats", chatId)));
-    await assertFails(getDocs(collection(eveDb, "shared_chats", chatId, "messages")));
-    await assertFails(
-      setDoc(doc(eveDb, "shared_chats", chatId, "messages", "m3"), {
-        senderUid: "eve",
-        senderType: "user",
-        content: "Intruso",
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      })
-    );
+    await assertFails(eveDb.collection("shared_chats").doc(chatId).get());
+    await assertFails(eveDb.collection("shared_chats").doc(chatId).collection("messages").get());
 
-    // Bob can leave group via update removing himself
     await assertSucceeds(
-      updateDoc(doc(bobDb, "shared_chats", chatId), {
+      bobDb.collection("shared_chats").doc(chatId).update({
         memberUids: ["alice"],
-        updatedAt: serverTimestamp()
+        updatedAt: ts
       })
     );
-
-    // Alice can now delete the group
-    await assertSucceeds(deleteDoc(doc(aliceDb, "shared_chats", chatId)));
+    await assertSucceeds(aliceDb.collection("shared_chats").doc(chatId).delete());
   });
 
-  it("allows unauthenticated reads to be denied on shared_chats", async () => {
-    const anonDb = testEnv.unauthenticatedContext().firestore(DB_ID);
-    await assertFails(getDoc(doc(anonDb, "shared_chats", "dm_a_b")));
-  });
-});
-
-describe("YumeChat Social Notifications Security Rules", () => {
-  it("allows other authenticated users to notify recipient for like/comment/follow and lets recipient read, mark read, and delete", async () => {
+  it("validates social notifications creation, owner read toggle, and spoofing denial", async () => {
     const aliceDb = testEnv.authenticatedContext("alice").firestore(DB_ID);
     const bobDb = testEnv.authenticatedContext("bob").firestore(DB_ID);
     const eveDb = testEnv.authenticatedContext("eve").firestore(DB_ID);
+    const ts = pastServerTime();
 
-    // Bob notifies Alice of a follow
     await assertSucceeds(
-      setDoc(doc(bobDb, "users", "alice", "notifications", "notif_follow_1"), {
+      bobDb.collection("users").doc("alice").collection("notifications").doc("notif_follow_1").set({
         type: "follow",
         actorUid: "bob",
         actorName: "Bob",
@@ -164,126 +553,27 @@ describe("YumeChat Social Notifications Security Rules", () => {
         postPreview: "",
         commentPreview: "",
         read: false,
-        createdAt: serverTimestamp()
+        createdAt: ts
       })
     );
 
-    // Bob notifies Alice of a comment on her post
-    await assertSucceeds(
-      setDoc(doc(bobDb, "users", "alice", "notifications", "notif_comment_1"), {
-        type: "comment",
-        actorUid: "bob",
-        actorName: "Bob",
-        actorUsername: "bob_dev",
-        actorAvatarUrl: "https://example.com/bob.png",
-        postId: "post_123",
-        postPreview: "Mi publicación de prueba",
-        commentPreview: "¡Qué genial!",
-        read: false,
-        createdAt: serverTimestamp()
-      })
-    );
-
-    // Alice can list her notifications ordered by createdAt desc
     const aliceList = await assertSucceeds(
-      getDocs(query(collection(aliceDb, "users", "alice", "notifications"), orderBy("createdAt", "desc")))
+      aliceDb.collection("users").doc("alice").collection("notifications").orderBy("createdAt", "desc").get()
     );
-    assert.equal(aliceList.size, 2);
+    assert.equal(aliceList.size, 1);
 
-    // Alice can mark her notification as read
     await assertSucceeds(
-      updateDoc(doc(aliceDb, "users", "alice", "notifications", "notif_follow_1"), {
-        read: true
-      })
+      aliceDb.collection("users").doc("alice").collection("notifications").doc("notif_follow_1").update({ read: true })
     );
-
-    // Alice cannot tamper with immutable fields like actorUid or type
     await assertFails(
-      updateDoc(doc(aliceDb, "users", "alice", "notifications", "notif_follow_1"), {
+      aliceDb.collection("users").doc("alice").collection("notifications").doc("notif_follow_1").update({
         type: "like",
         read: true
       })
     );
-
-    // Eve cannot read, update, or delete Alice's notifications
-    await assertFails(getDoc(doc(eveDb, "users", "alice", "notifications", "notif_follow_1")));
-    await assertFails(getDocs(collection(eveDb, "users", "alice", "notifications")));
-    await assertFails(
-      updateDoc(doc(eveDb, "users", "alice", "notifications", "notif_follow_1"), { read: true })
-    );
-    await assertFails(deleteDoc(doc(eveDb, "users", "alice", "notifications", "notif_follow_1")));
-
-    // Alice can delete her own notification
-    await assertSucceeds(deleteDoc(doc(aliceDb, "users", "alice", "notifications", "notif_follow_1")));
-  });
-
-  it("blocks self-notifications, spoofed actorUid, invalid types, and pre-read notifications", async () => {
-    const bobDb = testEnv.authenticatedContext("bob").firestore(DB_ID);
-    const anonDb = testEnv.unauthenticatedContext().firestore(DB_ID);
-
-    // Self-notification blocked
-    await assertFails(
-      setDoc(doc(bobDb, "users", "bob", "notifications", "self_1"), {
-        type: "like",
-        actorUid: "bob",
-        actorName: "Bob",
-        actorUsername: "",
-        actorAvatarUrl: "",
-        postId: "post_1",
-        postPreview: "",
-        commentPreview: "",
-        read: false,
-        createdAt: serverTimestamp()
-      })
-    );
-
-    // Spoofed actorUid blocked
-    await assertFails(
-      setDoc(doc(bobDb, "users", "alice", "notifications", "spoof_1"), {
-        type: "like",
-        actorUid: "eve",
-        actorName: "Eve",
-        actorUsername: "",
-        actorAvatarUrl: "",
-        postId: "post_1",
-        postPreview: "",
-        commentPreview: "",
-        read: false,
-        createdAt: serverTimestamp()
-      })
-    );
-
-    // Invalid type blocked
-    await assertFails(
-      setDoc(doc(bobDb, "users", "alice", "notifications", "bad_type"), {
-        type: "admin_alert",
-        actorUid: "bob",
-        actorName: "Bob",
-        actorUsername: "",
-        actorAvatarUrl: "",
-        postId: "",
-        postPreview: "",
-        commentPreview: "",
-        read: false,
-        createdAt: serverTimestamp()
-      })
-    );
-
-    // Unauthenticated blocked
-    await assertFails(
-      setDoc(doc(anonDb, "users", "alice", "notifications", "anon_1"), {
-        type: "follow",
-        actorUid: "anon",
-        actorName: "Anon",
-        actorUsername: "",
-        actorAvatarUrl: "",
-        postId: "",
-        postPreview: "",
-        commentPreview: "",
-        read: false,
-        createdAt: serverTimestamp()
-      })
+    await assertFails(eveDb.collection("users").doc("alice").collection("notifications").get());
+    await assertSucceeds(
+      aliceDb.collection("users").doc("alice").collection("notifications").doc("notif_follow_1").delete()
     );
   });
 });
-

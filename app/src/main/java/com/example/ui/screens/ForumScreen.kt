@@ -146,9 +146,13 @@ fun ForumScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        forumRepository.observePosts().collectLatest { list ->
-            posts = list
+    LaunchedEffect(currentUserId) {
+        if (currentUserId.isBlank()) {
+            posts = emptyList()
+        } else {
+            forumRepository.observePosts().collectLatest { list ->
+                posts = list
+            }
         }
     }
 

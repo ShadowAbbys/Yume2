@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -88,7 +90,9 @@ private const val DEV_CONSOLE_PASSWORD = "hola123@123"
 @Composable
 fun DeveloperConsolePasswordDialog(
     onDismiss: () -> Unit,
-    onAuthenticated: () -> Unit
+    onAuthenticated: () -> Unit,
+    title: String = stringResource(R.string.ai_console_password_title),
+    subtitle: String = stringResource(R.string.ai_console_password_subtitle)
 ) {
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
@@ -123,14 +127,14 @@ fun DeveloperConsolePasswordDialog(
         },
         title = {
             Text(
-                text = stringResource(R.string.ai_console_password_title),
+                text = title,
                 style = MaterialTheme.typography.titleLarge
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = stringResource(R.string.ai_console_password_subtitle),
+                    text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -208,6 +212,7 @@ fun AiDeveloperConsoleSheet(
         relationshipProgress: Int,
         stage: String,
         botUserPerception: String,
+        isNsfwAllowed: Boolean,
         tagline: String,
         personality: String,
         behaviorInstructions: String
@@ -233,6 +238,7 @@ fun AiDeveloperConsoleSheet(
     var progress by remember(selectedProfile.id) { mutableIntStateOf(selectedProfile.relationshipProgress) }
     var stage by remember(selectedProfile.id) { mutableStateOf(selectedProfile.relationshipStage) }
     var perception by remember(selectedProfile.id) { mutableStateOf(selectedProfile.botUserPerception) }
+    var isNsfwAllowed by remember(selectedProfile.id) { mutableStateOf(selectedProfile.isNsfwAllowed) }
     var tagline by remember(selectedProfile.id) { mutableStateOf(selectedProfile.tagline) }
     var personality by remember(selectedProfile.id) { mutableStateOf(selectedProfile.personality) }
     var behaviorInstructions by remember(selectedProfile.id) { mutableStateOf(selectedProfile.behaviorInstructions) }
@@ -612,6 +618,49 @@ fun AiDeveloperConsoleSheet(
                 }
             }
 
+            // NSFW filter switch card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = if (isNsfwAllowed) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (isNsfwAllowed) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else extended.subtleBorder
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable { isNsfwAllowed = !isNsfwAllowed }
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.ai_console_nsfw_filter_label),
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.ai_console_nsfw_filter_sub),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = isNsfwAllowed,
+                        onCheckedChange = { isNsfwAllowed = it },
+                        modifier = Modifier.testTag("ai_console_nsfw_switch")
+                    )
+                }
+            }
+
             // Action Buttons
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -634,6 +683,7 @@ fun AiDeveloperConsoleSheet(
                             progress,
                             stage,
                             perception,
+                            isNsfwAllowed,
                             tagline,
                             personality,
                             behaviorInstructions

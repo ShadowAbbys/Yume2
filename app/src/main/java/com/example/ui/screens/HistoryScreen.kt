@@ -72,6 +72,7 @@ import com.example.data.local.HistoryMessageItem
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.defaultAvatarTypeForId
 import com.example.ui.theme.NexoThemeTokens
+import com.example.voice.formatVoiceDuration
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -446,7 +447,12 @@ private fun AffectionHistoryCard(
             }
 
             val imageAttachedLabel = stringResource(R.string.chat_image_attached)
+            val voiceAttachedLabel = stringResource(R.string.voice_message_label)
             val displayHistoryText = when {
+                !item.message.audioPath.isNullOrBlank() && item.message.content.isBlank() ->
+                    "🎤 $voiceAttachedLabel (${formatVoiceDuration(item.message.audioDurationMs)})"
+                !item.message.audioPath.isNullOrBlank() ->
+                    "🎤 ${item.message.content}"
                 !item.message.imagePath.isNullOrBlank() && item.message.content.isBlank() ->
                     "📷 $imageAttachedLabel"
                 !item.message.imagePath.isNullOrBlank() ->

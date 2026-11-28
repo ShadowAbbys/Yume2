@@ -164,6 +164,9 @@ data class ApiConfig(
     val accountPhotoUrl: String = "",
     val deletedBuiltInPersonaIds: Set<String> = emptySet(),
     val customMacroCategories: List<String> = emptyList(),
+    val isDeveloperMode: Boolean = false,
+    val forceJustAiOnLaunch: Boolean = false,
+    val lastUsernameChangedAt: Long = 0L,
     val clientUpdatedAt: Long = 0L
 ) {
     val hasApiKey: Boolean
@@ -232,6 +235,9 @@ class ApiConfigStore(private val context: Context) {
         val ACCOUNT_PHOTO_URL = stringPreferencesKey("account_photo_url")
         val DELETED_BUILT_IN_PERSONA_IDS = stringPreferencesKey("deleted_built_in_persona_ids")
         val CUSTOM_MACRO_CATEGORIES = stringPreferencesKey("custom_macro_categories")
+        val IS_DEVELOPER_MODE = booleanPreferencesKey("is_developer_mode")
+        val FORCE_JUST_AI_ON_LAUNCH = booleanPreferencesKey("force_just_ai_on_launch")
+        val LAST_USERNAME_CHANGED_AT = longPreferencesKey("last_username_changed_at")
         val CONFIG_CLIENT_UPDATED_AT = longPreferencesKey("config_client_updated_at")
     }
 
@@ -327,6 +333,9 @@ class ApiConfigStore(private val context: Context) {
                 .filter { it.isNotBlank() }
                 .toSet(),
             customMacroCategories = decodeStringList(prefs[Keys.CUSTOM_MACRO_CATEGORIES]),
+            isDeveloperMode = prefs[Keys.IS_DEVELOPER_MODE] ?: false,
+            forceJustAiOnLaunch = prefs[Keys.FORCE_JUST_AI_ON_LAUNCH] ?: false,
+            lastUsernameChangedAt = prefs[Keys.LAST_USERNAME_CHANGED_AT] ?: 0L,
             clientUpdatedAt = prefs[Keys.CONFIG_CLIENT_UPDATED_AT] ?: 0L
         )
     }
@@ -504,15 +513,32 @@ class ApiConfigStore(private val context: Context) {
         avatarPath: String?,
         bannerPath: String?,
         aboutForAi: String
-    ) {
+    ): UserProfileSaveResult {
         val cleanUsername = sanitizeUsername(username)
+        var usernameChanged = false
+        var usernameBlocked = false
+        var daysRemaining = 0
+
         context.dataStore.edit { prefs ->
-            prefs[Keys.USER_NAME] = name.trim()
-            if (cleanUsername.isBlank()) {
+            val currentUsername = prefs[Keys.USER_USERNAME] ?: ""
+            val isDev = prefs[Keys.IS_DEVELOPER_MODE] ?: false
+            val lastChangedAt = prefs[Keys.LAST_USERNAME_CHANGED_AT] ?: 0L
+            val requestedChange = cleanUsername.isNotBlank() && cleanUsername != currentUsername
+
+            if (requestedChange) {
+                if (canChangeUsername(lastChangedAt, isDev)) {
+                    prefs[Keys.USER_USERNAME] = cleanUsername
+                    prefs[Keys.LAST_USERNAME_CHANGED_AT] = System.currentTimeMillis()
+                    usernameChanged = true
+                } else {
+                    usernameBlocked = true
+                    daysRemaining = getDaysUntilNextUsernameChange(lastChangedAt, isDev)
+                }
+            } else if (cleanUsername.isBlank()) {
                 prefs.remove(Keys.USER_USERNAME)
-            } else {
-                prefs[Keys.USER_USERNAME] = cleanUsername
             }
+
+            prefs[Keys.USER_NAME] = name.trim()
             if (avatarPath.isNullOrBlank()) {
                 prefs.remove(Keys.USER_AVATAR_PATH)
             } else {
@@ -526,6 +552,13 @@ class ApiConfigStore(private val context: Context) {
             prefs[Keys.USER_ABOUT_FOR_AI] = aboutForAi.trim()
             prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
         }
+
+        return UserProfileSaveResult(
+            success = true,
+            usernameChanged = usernameChanged,
+            usernameBlockedByCooldown = usernameBlocked,
+            daysRemaining = daysRemaining
+        )
     }
 
     suspend fun setMacroOnboardingShown(shown: Boolean = true) {
@@ -546,6 +579,21 @@ class ApiConfigStore(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.APP_TUTORIAL_SHOWN] = shown
             prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setDeveloperMode(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.IS_DEVELOPER_MODE] = enabled
+            if (!enabled) {
+                prefs[Keys.FORCE_JUST_AI_ON_LAUNCH] = false
+            }
+        }
+    }
+
+    suspend fun setForceJustAiOnLaunch(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FORCE_JUST_AI_ON_LAUNCH] = enabled
         }
     }
 
@@ -710,6 +758,126 @@ class ApiConfigStore(private val context: Context) {
         }
     }
 
+    suspend fun applyCloudConfig(
+        userName: String?,
+        userUsername: String?,
+        userAvatarPath: String?,
+        userFullBodyPhotoPath: String?,
+        userSpritePath: String?,
+        userSpriteDnaJson: String?,
+        virtualHomeStyleId: String?,
+        userAboutForAi: String?,
+        provider: AiProvider?,
+        model: String?,
+        customBaseUrl: String?,
+        themeMode: ThemeMode?,
+        themePalette: AppThemePalette?,
+        bubbleShapeStyle: BubbleShapeStyle?,
+        chatBackgroundStyle: ChatBackgroundStyle?,
+        chatWallpaperPath: String?,
+        chatWallpaperOpacity: Float?,
+        chatWallpaperDim: Float?,
+        chatWallpaperBlurDp: Float?,
+        chatWallpaperScaleMode: ChatWallpaperScaleMode?,
+        chatBubbleOpacity: Float?,
+        chatTextScale: Float?,
+        customOutgoingBubbleColor: Long?,
+        customIncomingBubbleColor: Long?,
+        hasCustomOutgoingColorField: Boolean,
+        hasCustomIncomingColorField: Boolean,
+        macroOnboardingShown: Boolean?,
+        betaWelcomeShown: Boolean?,
+        appTutorialShown: Boolean?,
+        chatReminderEnabled: Boolean?,
+        chatReminderIntervalHours: Int?,
+        offlineChatStorageMode: OfflineChatStorageMode?,
+        appLanguage: AppLanguage?,
+        deletedBuiltInPersonaIds: Set<String>?,
+        customMacroCategories: List<String>?,
+        updatedAt: Long
+    ) {
+        var languageToApply: AppLanguage? = null
+        context.dataStore.edit { prefs ->
+            if (userName != null) prefs[Keys.USER_NAME] = userName.trim()
+            if (userUsername != null) {
+                val cleanUser = sanitizeUsername(userUsername)
+                if (cleanUser.isBlank()) prefs.remove(Keys.USER_USERNAME) else prefs[Keys.USER_USERNAME] = cleanUser
+            }
+            if (userAvatarPath != null) {
+                if (userAvatarPath.isBlank()) prefs.remove(Keys.USER_AVATAR_PATH) else prefs[Keys.USER_AVATAR_PATH] = userAvatarPath
+            }
+            if (userFullBodyPhotoPath != null) {
+                if (userFullBodyPhotoPath.isBlank()) prefs.remove(Keys.USER_FULL_BODY_PHOTO_PATH) else prefs[Keys.USER_FULL_BODY_PHOTO_PATH] = userFullBodyPhotoPath
+            }
+            if (userSpritePath != null) {
+                if (userSpritePath.isBlank()) prefs.remove(Keys.USER_SPRITE_PATH) else prefs[Keys.USER_SPRITE_PATH] = userSpritePath
+            }
+            if (userSpriteDnaJson != null) prefs[Keys.USER_SPRITE_DNA_JSON] = userSpriteDnaJson
+            if (!virtualHomeStyleId.isNullOrBlank()) prefs[Keys.VIRTUAL_HOME_STYLE_ID] = virtualHomeStyleId
+            if (userAboutForAi != null) prefs[Keys.USER_ABOUT_FOR_AI] = userAboutForAi
+
+            if (provider != null) prefs[Keys.PROVIDER] = provider.name
+            if (!model.isNullOrBlank()) prefs[Keys.MODEL] = model.trim()
+            if (!customBaseUrl.isNullOrBlank()) prefs[Keys.CUSTOM_BASE_URL] = customBaseUrl.trim()
+
+            if (themeMode != null) prefs[Keys.THEME_MODE] = themeMode.name
+            if (themePalette != null) prefs[Keys.THEME_PALETTE] = themePalette.name
+            if (bubbleShapeStyle != null) prefs[Keys.BUBBLE_SHAPE] = bubbleShapeStyle.name
+            if (chatBackgroundStyle != null) prefs[Keys.CHAT_BG_STYLE] = chatBackgroundStyle.name
+            if (chatWallpaperPath != null) {
+                if (chatWallpaperPath.isBlank()) prefs.remove(Keys.CHAT_WALLPAPER_PATH) else prefs[Keys.CHAT_WALLPAPER_PATH] = chatWallpaperPath
+            }
+            if (chatWallpaperOpacity != null) prefs[Keys.CHAT_WALLPAPER_OPACITY] = chatWallpaperOpacity.coerceIn(0f, 1f)
+            if (chatWallpaperDim != null) prefs[Keys.CHAT_WALLPAPER_DIM] = chatWallpaperDim.coerceIn(0f, 0.85f)
+            if (chatWallpaperBlurDp != null) prefs[Keys.CHAT_WALLPAPER_BLUR_DP] = chatWallpaperBlurDp.coerceIn(0f, 24f)
+            if (chatWallpaperScaleMode != null) prefs[Keys.CHAT_WALLPAPER_SCALE_MODE] = chatWallpaperScaleMode.name
+            if (chatBubbleOpacity != null) prefs[Keys.CHAT_BUBBLE_OPACITY] = chatBubbleOpacity.coerceIn(0.45f, 1f)
+            if (chatTextScale != null) prefs[Keys.CHAT_TEXT_SCALE] = chatTextScale.coerceIn(0.85f, 1.30f)
+            if (hasCustomOutgoingColorField) {
+                if (customOutgoingBubbleColor == null) prefs.remove(Keys.CUSTOM_OUTGOING_BUBBLE_COLOR)
+                else prefs[Keys.CUSTOM_OUTGOING_BUBBLE_COLOR] = customOutgoingBubbleColor
+            }
+            if (hasCustomIncomingColorField) {
+                if (customIncomingBubbleColor == null) prefs.remove(Keys.CUSTOM_INCOMING_BUBBLE_COLOR)
+                else prefs[Keys.CUSTOM_INCOMING_BUBBLE_COLOR] = customIncomingBubbleColor
+            }
+
+            if (macroOnboardingShown != null) prefs[Keys.MACRO_ONBOARDING_SHOWN] = macroOnboardingShown
+            if (betaWelcomeShown != null) prefs[Keys.BETA_WELCOME_SHOWN] = betaWelcomeShown
+            if (appTutorialShown != null) prefs[Keys.APP_TUTORIAL_SHOWN] = appTutorialShown
+            if (chatReminderEnabled != null) prefs[Keys.CHAT_REMINDER_ENABLED] = chatReminderEnabled
+            if (chatReminderIntervalHours != null && chatReminderIntervalHours in ApiConfig.REMINDER_INTERVAL_OPTIONS) {
+                prefs[Keys.CHAT_REMINDER_INTERVAL_HOURS] = chatReminderIntervalHours
+            }
+            if (offlineChatStorageMode != null) prefs[Keys.OFFLINE_CHAT_STORAGE_MODE] = offlineChatStorageMode.name
+            if (appLanguage != null) {
+                val previous = prefs[Keys.APP_LANGUAGE]
+                prefs[Keys.APP_LANGUAGE] = appLanguage.name
+                if (previous != appLanguage.name) {
+                    languageToApply = appLanguage
+                }
+            }
+            if (deletedBuiltInPersonaIds != null) {
+                prefs[Keys.DELETED_BUILT_IN_PERSONA_IDS] = deletedBuiltInPersonaIds
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(",")
+            }
+            if (customMacroCategories != null) {
+                prefs[Keys.CUSTOM_MACRO_CATEGORIES] = encodeStringList(customMacroCategories)
+            }
+            if (updatedAt > 0L) {
+                prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = updatedAt
+            }
+        }
+        languageToApply?.let { lang ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                com.example.util.LocalePreferenceHelper.applyAppLocale(context, lang.tag)
+            }
+        }
+    }
+
     companion object {
         private fun decodeStringList(raw: String?): List<String> {
             if (raw.isNullOrBlank()) return emptyList()
@@ -745,5 +913,29 @@ class ApiConfigStore(private val context: Context) {
                 else -> null
             }
         }
+
+        const val USERNAME_CHANGE_COOLDOWN_DAYS = 15L
+        const val USERNAME_CHANGE_COOLDOWN_MS = 15L * 24 * 60 * 60 * 1000L
+
+        fun canChangeUsername(lastChangedAt: Long, isDeveloper: Boolean): Boolean {
+            if (isDeveloper) return true
+            if (lastChangedAt <= 0L) return true
+            return (System.currentTimeMillis() - lastChangedAt) >= USERNAME_CHANGE_COOLDOWN_MS
+        }
+
+        fun getDaysUntilNextUsernameChange(lastChangedAt: Long, isDeveloper: Boolean): Int {
+            if (isDeveloper || lastChangedAt <= 0L) return 0
+            val elapsed = System.currentTimeMillis() - lastChangedAt
+            val remaining = (USERNAME_CHANGE_COOLDOWN_MS - elapsed).coerceAtLeast(0L)
+            if (remaining <= 0L) return 0
+            return kotlin.math.ceil(remaining.toDouble() / (24 * 60 * 60 * 1000.0)).toInt().coerceAtLeast(1)
+        }
     }
 }
+
+data class UserProfileSaveResult(
+    val success: Boolean,
+    val usernameChanged: Boolean,
+    val usernameBlockedByCooldown: Boolean = false,
+    val daysRemaining: Int = 0
+)

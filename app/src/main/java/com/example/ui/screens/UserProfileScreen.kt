@@ -21,14 +21,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.R
 import com.example.data.local.ForumPost
 import com.example.data.local.UserProfileModel
 import com.example.data.preferences.ApiConfig
 import com.example.data.remote.FirestoreSyncManager
 import com.example.data.repository.ForumRepository
+import com.example.ui.components.DeveloperConsolePasswordDialog
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.resolveComposeImageModel
 import com.example.ui.theme.NexoThemeTokens
@@ -46,6 +49,7 @@ fun UserProfileScreen(
     targetUserId: String? = null,
     onOpenEditProfile: () -> Unit,
     onOpenFriendChat: ((UserProfileModel) -> Unit)? = null,
+    onSetDeveloperMode: (Boolean) -> Unit = {},
     onBackClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -70,6 +74,7 @@ fun UserProfileScreen(
     var showStatsDialogTitle by remember { mutableStateOf<String?>(null) }
     var statsDialogList by remember { mutableStateOf<List<String>>(emptyList()) }
     var resolvedStatsProfiles by remember { mutableStateOf<Map<String, UserProfileModel>>(emptyMap()) }
+    var showDeveloperPasswordDialog by remember { mutableStateOf(false) }
 
     DisposableEffect(
         profileUid,
@@ -155,9 +160,13 @@ fun UserProfileScreen(
         }
     }
 
-    LaunchedEffect(profileUid) {
-        forumRepository.observePosts().collectLatest { allPosts ->
-            userPosts = allPosts.filter { it.authorId == profileUid }
+    LaunchedEffect(profileUid, myUid) {
+        if (myUid.isBlank() || profileUid.isBlank()) {
+            userPosts = emptyList()
+        } else {
+            forumRepository.observePosts().collectLatest { allPosts ->
+                userPosts = allPosts.filter { it.authorId == profileUid }
+            }
         }
     }
 
@@ -495,6 +504,153 @@ fun UserProfileScreen(
                                 text = model.aboutForAi.ifBlank { "Sin descripción personalizada para las IAs aún." },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    if (isMyProfile) {
+                        val unlockedToastText = stringResource(R.string.profile_developer_unlocked_toast)
+                        val disabledToastText = stringResource(R.string.profile_developer_disabled_toast)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (currentConfig.isDeveloperMode) {
+                                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            },
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (currentConfig.isDeveloperMode) {
+                                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)
+                                } else {
+                                    extended.subtleBorder
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (!currentConfig.isDeveloperMode) {
+                                        showDeveloperPasswordDialog = true
+                                    }
+                                }
+                                .testTag("profile_developer_access_card")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(
+                                            if (currentConfig.isDeveloperMode) {
+                                                MaterialTheme.colorScheme.tertiary.copy(alpha = 0.18f)
+                                            } else {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                            }
+                                        )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Code,
+                                        contentDescription = null,
+                                        tint = if (currentConfig.isDeveloperMode) {
+                                            MaterialTheme.colorScheme.tertiary
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.profile_developer_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (currentConfig.isDeveloperMode) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.tertiaryContainer
+                                            ) {
+                                                Text(
+                                                    text = stringResource(R.string.profile_developer_active_badge),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = stringResource(
+                                            if (currentConfig.isDeveloperMode) {
+                                                R.string.profile_developer_unlocked_subtitle
+                                            } else {
+                                                R.string.profile_developer_locked_subtitle
+                                            }
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (currentConfig.isDeveloperMode) {
+                                    TextButton(
+                                        onClick = {
+                                            onSetDeveloperMode(false)
+                                            Toast.makeText(context, disabledToastText, Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("profile_developer_disable_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.profile_developer_disable_cta),
+                                            color = MaterialTheme.colorScheme.error,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { showDeveloperPasswordDialog = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_developer_unlock_button")
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.profile_developer_unlock_cta),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showDeveloperPasswordDialog) {
+                            DeveloperConsolePasswordDialog(
+                                title = stringResource(R.string.profile_developer_password_title),
+                                subtitle = stringResource(R.string.profile_developer_password_subtitle),
+                                onDismiss = { showDeveloperPasswordDialog = false },
+                                onAuthenticated = {
+                                    showDeveloperPasswordDialog = false
+                                    onSetDeveloperMode(true)
+                                    Toast.makeText(context, unlockedToastText, Toast.LENGTH_LONG).show()
+                                }
                             )
                         }
                     }

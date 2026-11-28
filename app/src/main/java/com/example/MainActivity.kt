@@ -107,10 +107,13 @@ import com.example.ui.components.AiCustomizationSheet
 import com.example.ui.components.AiDeveloperConsoleSheet
 import com.example.ui.components.ApiKeySettingsSheet
 import com.example.ui.components.AppTutorialDialog
+import androidx.compose.ui.platform.LocalContext
 import com.example.ui.components.BetaWelcomeDialog
 import com.example.ui.components.CreateGroupSheet
 import com.example.ui.components.DeveloperConsolePasswordDialog
+import com.example.ui.components.JustAiEasterEggDialog
 import com.example.ui.components.MacroPermissionsDialog
+import com.example.ui.components.MandatoryAuthGate
 import com.example.ui.components.OfflineCompatibilityDialog
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.PreCallModeDialog
@@ -279,6 +282,7 @@ private fun NexoApp(
     val isNovelPickerOpen by viewModel.isNovelPickerOpen.collectAsStateWithLifecycle()
     val showAppTutorial by viewModel.showAppTutorial.collectAsStateWithLifecycle()
     val firebaseUid by viewModel.firebaseUid.collectAsStateWithLifecycle()
+    val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
     val mutualFriends by viewModel.mutualFriends.collectAsStateWithLifecycle()
     val sharedChats by viewModel.sharedChats.collectAsStateWithLifecycle()
     val selectedSharedChatId by viewModel.selectedSharedChatId.collectAsStateWithLifecycle()
@@ -289,7 +293,23 @@ private fun NexoApp(
     val editingSharedGroup by viewModel.editingSharedGroup.collectAsStateWithLifecycle()
     val socialNotifications by viewModel.socialNotifications.collectAsStateWithLifecycle()
     val unreadSocialNotificationsCount by viewModel.unreadSocialNotificationsCount.collectAsStateWithLifecycle()
+    val justAiEasterEgg by viewModel.justAiEasterEgg.collectAsStateWithLifecycle()
+    val mostUsedAiInfo by viewModel.mostUsedAiInfo.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    val isAuthenticated = !firebaseUid.isNullOrBlank() || apiConfig.isDeveloperMode
+    if (isConfigLoaded && !isAuthenticated) {
+        val context = LocalContext.current
+        MandatoryAuthGate(
+            onGoogleSignIn = {
+                viewModel.signInWithGoogle(context)
+            },
+            onDeveloperAuthenticated = {
+                viewModel.setDeveloperMode(true)
+            }
+        )
+        return
+    }
 
     var returnToSettingsAfterProfile by remember { mutableStateOf(false) }
     var autoRequestNotifsInPermDialog by remember { mutableStateOf(false) }
@@ -625,9 +645,16 @@ private fun NexoApp(
                             showBackButton = false,
                             onBackClick = { viewModel.selectConversation(null) },
                             onTargetMessageConsumed = viewModel::clearTargetScrollMessage,
-                            onSendMessage = { text, imagePath ->
+                            onSendMessage = { text, imagePath, audioPath, audioDurationMs, audioWaveform ->
                                 selectedConversationId?.let { id ->
-                                    viewModel.sendMessage(id, text, imagePath)
+                                    viewModel.sendMessage(
+                                        conversationId = id,
+                                        text = text,
+                                        imagePath = imagePath,
+                                        audioPath = audioPath,
+                                        audioDurationMs = audioDurationMs,
+                                        audioWaveform = audioWaveform
+                                    )
                                 }
                             },
                             onPickChatImage = viewModel::importPickedChatImage,
@@ -906,8 +933,15 @@ private fun NexoApp(
                             showBackButton = true,
                             onBackClick = { navController.popBackStack() },
                             onTargetMessageConsumed = viewModel::clearTargetScrollMessage,
-                            onSendMessage = { text, imagePath ->
-                                viewModel.sendMessage(conversationId, text, imagePath)
+                            onSendMessage = { text, imagePath, audioPath, audioDurationMs, audioWaveform ->
+                                viewModel.sendMessage(
+                                    conversationId = conversationId,
+                                    text = text,
+                                    imagePath = imagePath,
+                                    audioPath = audioPath,
+                                    audioDurationMs = audioDurationMs,
+                                    audioWaveform = audioWaveform
+                                )
                             },
                             onPickChatImage = viewModel::importPickedChatImage,
                             onTriggerGroupAiTurn = { targetProfileId ->
@@ -1188,7 +1222,12 @@ private fun NexoApp(
                 onOpenTutorial = {
                     viewModel.dismissApiKeySheet()
                     viewModel.openAppTutorial()
-                }
+                },
+                mostUsedAiInfo = mostUsedAiInfo,
+                onRefreshMostUsedAi = viewModel::refreshMostUsedAiInfo,
+                onTriggerJustAiEasterEgg = viewModel::triggerJustAiEasterEggManually,
+                onForceJustAiOnLaunchChange = viewModel::setForceJustAiOnLaunch,
+                onDisableDeveloperMode = { viewModel.setDeveloperMode(false) }
             )
         }
 
@@ -1196,6 +1235,7 @@ private fun NexoApp(
             UserProfileScreen(
                 currentConfig = apiConfig,
                 onOpenEditProfile = { viewModel.openUserProfileSheet() },
+                onSetDeveloperMode = viewModel::setDeveloperMode,
                 onBackClick = {
                     viewModel.dismissUserProfileScreen()
                     if (returnToSettingsAfterProfile) {
@@ -1207,10 +1247,25 @@ private fun NexoApp(
         }
 
         if (showUserProfileSheet) {
+            val activityContext = androidx.compose.ui.platform.LocalContext.current
             UserProfileSheet(
                 currentConfig = apiConfig,
+                firebaseUid = firebaseUid,
+                cloudSyncState = cloudSyncState,
                 onDismiss = { viewModel.dismissUserProfileSheet() },
                 onPickPhoto = viewModel::importPickedAvatar,
+                onGoogleSignIn = { viewModel.signInWithGoogle(activityContext) },
+                onGoogleSignOut = {
+                    viewModel.signOutGoogle {
+                        android.widget.Toast.makeText(
+                            activityContext,
+                            "Sesión de Google cerrada",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                onSyncNow = viewModel::syncCloudNow,
+                onSetDeveloperMode = viewModel::setDeveloperMode,
                 onSave = { name, username, avatarPath, bannerPath, aboutForAi ->
                     viewModel.saveUserProfile(name, username, avatarPath, bannerPath, aboutForAi)
                 }
@@ -1257,7 +1312,7 @@ private fun NexoApp(
             AiDeveloperConsoleSheet(
                 profiles = liveProfiles,
                 initialPersonaId = initialPersonaId,
-                onSave = { personaId, affection, disgust, progress, stage, perception, tagline, personality, behaviors ->
+                onSave = { personaId, affection, disgust, progress, stage, perception, isNsfwAllowed, tagline, personality, behaviors ->
                     viewModel.updateAiDeveloperConsole(
                         personaId = personaId,
                         affection = affection,
@@ -1265,6 +1320,7 @@ private fun NexoApp(
                         relationshipProgress = progress,
                         stage = stage,
                         botUserPerception = perception,
+                        isNsfwAllowed = isNsfwAllowed,
                         tagline = tagline,
                         personality = personality,
                         behaviorInstructions = behaviors
@@ -1666,6 +1722,18 @@ private fun NexoApp(
                     }
                 }
             }
+        }
+
+        val activeEasterEgg = justAiEasterEgg
+        if (
+            activeEasterEgg != null &&
+            !isForceUpdateRequired &&
+            (activeEasterEgg.isManual || (isConfigLoaded && apiConfig.betaWelcomeShown && apiConfig.appTutorialShown))
+        ) {
+            JustAiEasterEggDialog(
+                aiName = activeEasterEgg.aiName,
+                onDismiss = viewModel::dismissJustAiEasterEgg
+            )
         }
     }
 }

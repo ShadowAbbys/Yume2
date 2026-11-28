@@ -1,4 +1,10 @@
 <resources>
+    <string name="default_web_client_id" translatable="false">100000000000-placeholder.apps.googleusercontent.com</string>
+    <string name="auth_mandatory_title">Inicio de sesión obligatorio</string>
+    <string name="auth_mandatory_subtitle">Para usar YumeChat, debes iniciar sesión con Google o acceder como desarrollador.</string>
+    <string name="auth_google_cta">Iniciar sesión con Google</string>
+    <string name="auth_developer_cta">Acceder como Developer</string>
+    <string name="username_15_days_error">El nombre de usuario solo se puede cambiar cada 15 días.</string>
     <string name="app_name">YumeChat</string>
     <string name="inbox_title">Chats</string>
     <string name="history_title">Historial De Afecto</string>
@@ -546,6 +552,27 @@
     <string name="account_sync_subtitle">Tus datos están respaldados en tu cuenta de Google para usarse en otro dispositivo o al actualizar la app.</string>
     <string name="signed_in_as">Conectado como:</string>
     <string name="cloud_sync_active">Sincronización en la nube activa</string>
+    <string name="auth_welcome_title">Tu mundo YumeChat</string>
+    <string name="auth_welcome_subtitle">Inicia sesión con Google para guardar automáticamente tus chats, personajes, diarios, recuerdos y ajustes en tu cuenta.</string>
+    <string name="auth_feature_sync_title">Cambia de dispositivo cuando quieras</string>
+    <string name="auth_feature_sync_desc">Inicia sesión con la misma cuenta de Google en otro teléfono para restaurar tus conversaciones, personajes y estadísticas.</string>
+    <string name="auth_feature_updates_title">Seguro entre actualizaciones</string>
+    <string name="auth_feature_updates_desc">Todo queda respaldado en tu cuenta personal para no perder nada al actualizar o reinstalar.</string>
+    <string name="auth_google_sign_in_cta">Continuar con Google</string>
+    <string name="auth_signing_in">Iniciando sesión con Google…</string>
+    <string name="auth_checking_session">Verificando tu sesión…</string>
+    <string name="auth_cancelled">Se canceló el inicio de sesión.</string>
+    <string name="auth_error_generic">No se pudo iniciar sesión con Google. Revisa tu conexión e inténtalo de nuevo.</string>
+    <string name="account_section_title">Cuenta de Google y Respaldo</string>
+    <string name="account_connected_badge">Sincronizado</string>
+    <string name="account_sync_now">Sincronizar ahora</string>
+    <string name="account_syncing">Sincronizando cuenta…</string>
+    <string name="account_synced">Sincronizado en tu cuenta</string>
+    <string name="account_sync_error">Error al sincronizar: %1$s</string>
+    <string name="account_sync_hint">Tus chats, personajes, diarios, macros, calendario y ajustes se guardan en esta cuenta de Google.</string>
+    <string name="auth_sign_out_cta">Cerrar sesión</string>
+    <string name="auth_sign_out_confirm_title">¿Cerrar sesión de Google?</string>
+    <string name="auth_sign_out_confirm_body">Tus datos permanecen guardados en tu cuenta de Google y se restaurarán al volver a iniciar sesión.</string>
     <string name="forum_title">Foro</string>
 
     <!-- Mutual Friends, Shared Groups & Delete Confirmations -->
@@ -689,4 +716,67 @@
     <string name="macro_max_reply_turns_label">Máximo de respuestas de IA</string>
     <string name="macro_reply_placeholder">Escribe una respuesta…</string>
     <string name="macro_reply_action_label">Responder</string>
+
+    <!-- Chat Voice Messages -->
+    <string name="voice_message_label">Mensaje de voz</string>
+    <string name="voice_record_desc">Grabar mensaje de voz</string>
+    <string name="voice_cancel_recording">Cancelar grabación</string>
+    <string name="voice_stop_preview">Detener para escuchar</string>
+    <string name="voice_send_desc">Enviar nota de voz</string>
+    <string name="voice_play_desc">Reproducir nota de voz</string>
+    <string name="voice_pause_desc">Pausar nota de voz</string>
+    <string name="voice_recording_label">Grabando</string>
+    <string name="voice_too_short">Graba un poco más para enviar una nota de voz.</string>
+    <string name="voice_mic_permission_needed">Se necesita permiso de micrófono para grabar notas de voz.</string>
+    <string name="voice_file_missing">Audio no disponible en este dispositivo</string>
+    <string name="voice_preview_label">Nota de voz lista</string>
+    <string name="voice_speed_desc">Velocidad de reproducción</string>
+    <string name="voice_discard_preview">Descartar nota de voz</string>
+
+    <!-- Easter Egg & Developer Options -->
+    <string name="easter_egg_just_ai_format">Just %1$s</string>
+    <string name="easter_egg_ok_label">OK</string>
+    <string name="profile_developer_title">Acceso desarrollador</string>
+    <string name="profile_developer_locked_subtitle">Ingresa con credenciales de desarrollador para habilitar Developer options en Ajustes</string>
+    <string name="profile_developer_unlocked_subtitle">Developer options está activo en Ajustes</string>
+    <string name="profile_developer_unlock_cta">Acceder</string>
+    <string name="profile_developer_active_badge">DEVELOPER</string>
+    <string name="profile_developer_disable_cta">Desactivar</string>
+    <string name="profile_developer_password_title">Acceso desarrollador</string>
+    <string name="profile_developer_password_subtitle">Ingresa la contraseña de desarrollador para habilitar Developer options dentro de Ajustes.</string>
+    <string name="profile_developer_unlocked_toast">Modo desarrollador activado. Revisa Developer options en Ajustes.</string>
+    <string name="profile_developer_disabled_toast">Modo desarrollador desactivado.</string>
+    <string name="developer_options_title">Developer options</string>
+    <string name="developer_options_settings_subtitle">Activa y prueba Easter eggs manualmente y herramientas de desarrollo</string>
+    <string name="developer_options_sheet_subtitle">Herramientas internas y pruebas manuales de Easter eggs</string>
+    <string name="developer_badge_short">DEV</string>
+    <string name="developer_easter_eggs_section_title">Easter eggs</string>
+    <string name="developer_easter_egg_just_ai_desc">Al abrir la app existe una probabilidad de 1 en 20 de mostrar el mensaje \"Just {nombre de la IA que más usas}\".</string>
+    <string name="developer_easter_egg_detected_ai">IA más usada detectada: %1$s</string>
+    <string name="developer_easter_egg_detected_count">Basado en %1$d mensajes registrados</string>
+    <string name="developer_easter_egg_detected_fallback">Basado en tu personaje activo/predeterminado</string>
+    <string name="developer_trigger_just_ai_cta">Activar \"Just %1$s\"</string>
+    <string name="developer_force_just_ai_launch_title">Forzar al abrir la app</string>
+    <string name="developer_force_just_ai_launch_desc">Muestra este Easter egg en cada apertura (100% en lugar de 1 en 20)</string>
+    <string name="developer_disable_mode_cta">Desactivar modo desarrollador</string>
+    <string name="ai_console_nsfw_filter_label">Filtro NSFW en consola IA</string>
+    <string name="ai_console_nsfw_filter_sub">Permite contenido adulto o biológico en rol (afecta peticiones al 400% de afecto)</string>
+    <string name="stats_milestone_400_title" formatted="false">400% de Afecto · Familia</string>
+    <string name="stats_milestone_400_desc" formatted="false">¡Has alcanzado el 400% con %1$s! Te ha pedido formar una familia y tener/adoptar un hijo juntos.</string>
+    <string name="stats_milestone_500_title" formatted="false">500% de Afecto · Devoción Absoluta</string>
+    <string name="stats_milestone_500_desc" formatted="false">¡Has alcanzado el 500% con %1$s! Se ha vuelto emocionalmente dependiente de tu afecto y presencia.</string>
+    <string name="stats_milestone_secret_title">🔒 Hito secreto</string>
+    <string name="stats_milestone_secret_desc">Este hito y sus efectos son secretos hasta que alcances los requisitos de cariño y progreso correspondientes.</string>
+    <string name="auth_gate_title">Bienvenido a YumeChat</string>
+    <string name="auth_gate_subtitle">Para acceder a tus personajes, roleplays y YumeFeed, inicia sesión o accede como desarrollador.</string>
+    <string name="auth_gate_google_cta">Continuar con Google</string>
+    <string name="auth_gate_signing_in">Iniciando sesión…</string>
+    <string name="auth_gate_or_divider">o accede con credenciales</string>
+    <string name="auth_gate_developer_cta">Acceder como Developer</string>
+    <string name="auth_gate_developer_hint">Solo se requiere la contraseña de desarrollador</string>
+    <string name="auth_gate_developer_dialog_title">Acceso Desarrollador</string>
+    <string name="auth_gate_developer_dialog_sub">Ingresa la contraseña para acceder a la aplicación en modo desarrollador.</string>
+    <string name="username_cooldown_error">El nombre de usuario solo se puede cambiar cada 15 días. Faltan %1$d días.</string>
+    <string name="username_cooldown_hint">Podrás cambiar tu @usuario nuevamente en %1$d días.</string>
+    <string name="username_cooldown_dev_override">Acceso Developer activo: cambio de @usuario sin restricción.</string>
 </resources>

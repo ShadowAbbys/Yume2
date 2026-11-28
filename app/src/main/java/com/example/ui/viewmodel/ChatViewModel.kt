@@ -1,9 +1,11 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.local.AiDiaryPageEntity
 import com.example.data.local.AiMacroEntity
 import com.example.data.local.AiProfileEntity
@@ -11,10 +13,12 @@ import com.example.data.local.AvatarStorage
 import com.example.data.local.CalendarEventAuthor
 import com.example.data.local.CalendarEventEntity
 import com.example.data.local.ConversationEntity
+import com.example.data.local.EasterEggLogic
 import com.example.data.local.HistoryMessageItem
 import com.example.data.local.MacroCategory
 import com.example.data.local.MessageEntity
 import com.example.data.local.MessageRole
+import com.example.data.local.MostUsedAiInfo
 import com.example.data.local.NexoDatabase
 import com.example.data.local.SharedChatMessage
 import com.example.data.local.SharedChatRoom
@@ -35,33 +39,44 @@ import com.example.data.preferences.ChatWallpaperScaleMode
 import com.example.data.preferences.OfflineChatStorageMode
 import com.example.data.preferences.ThemeMode
 import com.example.data.remote.AiChatService
+import com.example.data.remote.AppVersionPolicy
+import com.example.data.remote.CloudBackupManager
+import com.example.data.remote.CloudSyncState
+import com.example.data.remote.FirebaseRemoteConfigService
 import com.example.data.remote.FirestoreSyncManager
 import com.example.data.remote.LocalNanoAiService
 import com.example.data.remote.NanoSupportState
 import com.example.data.remote.NetworkStatusHelper
-import com.example.BuildConfig
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.DefaultAiProfiles
 import com.example.macro.MacroMonitorService
 import com.example.notifications.ChatReminderManager
 import com.example.notifications.SocialNotificationHelper
-import com.example.data.remote.AppVersionPolicy
-import com.example.data.remote.FirebaseRemoteConfigService
+import com.example.util.AuthManager
+import com.example.voice.formatVoiceDuration
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed interface ConnectionTestState {
     data object Idle : ConnectionTestState
@@ -101,6 +116,11 @@ data class ActiveCallState(
     val startedAtMillis: Long = System.currentTimeMillis()
 )
 
+data class JustAiEasterEggState(
+    val aiName: String,
+    val isManual: Boolean = false
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -119,13 +139,33 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _firebaseUid = MutableStateFlow(Firebase.auth.currentUser?.uid)
     val firebaseUid: StateFlow<String?> = _firebaseUid.asStateFlow()
 
+    private val _cloudSyncState = MutableStateFlow<CloudSyncState>(CloudSyncState.Idle)
+    val cloudSyncState: StateFlow<CloudSyncState> = _cloudSyncState.asStateFlow()
+
+    @Volatile
+    private var restoredCloudUid: String? = null
+
+    @Volatile
+    private var isRestoringFromCloud: Boolean = false
+
+    private var cloudRestoreJob: Job? = null
+    private var cloudSyncDebounceJob: Job? = null
+
     private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
         val newUid = auth.currentUser?.uid
-        if (_firebaseUid.value != newUid) {
+        val previousUid = _firebaseUid.value
+        if (previousUid != newUid) {
             _firebaseUid.value = newUid
         }
         if (newUid == null) {
+            restoredCloudUid = null
+            cloudRestoreJob?.cancel()
+            cloudSyncDebounceJob?.cancel()
             _selectedSharedChatId.value = null
+            _cloudSyncState.value = CloudSyncState.Idle
+            CloudBackupManager.resetSessionTracking()
+        } else if (restoredCloudUid != newUid && cloudRestoreJob?.isActive != true) {
+            triggerCloudRestoreSession()
         }
     }
 
@@ -160,10 +200,34 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _showOfflineCompatibilityDialog = MutableStateFlow(false)
     val showOfflineCompatibilityDialog: StateFlow<Boolean> = _showOfflineCompatibilityDialog.asStateFlow()
 
+    private val _mostUsedAiInfo = MutableStateFlow(MostUsedAiInfo(personaId = "nexo", displayName = "Yume", messageCount = 0))
+    val mostUsedAiInfo: StateFlow<MostUsedAiInfo> = _mostUsedAiInfo.asStateFlow()
+
+    private val _justAiEasterEgg = MutableStateFlow<JustAiEasterEggState?>(null)
+    val justAiEasterEgg: StateFlow<JustAiEasterEggState?> = _justAiEasterEgg.asStateFlow()
+
+    @Volatile
+    private var launchEasterEggEvaluated: Boolean = false
+
     init {
         viewModelScope.launch {
             repository.ensureDefaultProfiles()
             repository.ensureDefaultNotebookPage()
+            if (Firebase.auth.currentUser != null) {
+                restoreOrMergeCloudSessionInternal()
+            }
+            val initialConfig = repository.apiConfigFlow.first()
+            val resolvedMostUsed = repository.resolveMostUsedAi()
+            _mostUsedAiInfo.value = resolvedMostUsed
+            if (!launchEasterEggEvaluated) {
+                launchEasterEggEvaluated = true
+                if (EasterEggLogic.shouldTriggerJustAiOnLaunch(forceOnLaunch = initialConfig.forceJustAiOnLaunch)) {
+                    _justAiEasterEgg.value = JustAiEasterEggState(
+                        aiName = resolvedMostUsed.displayName,
+                        isManual = false
+                    )
+                }
+            }
             val updateResult = repository.checkAppUpdateStatus(
                 versionCode = BuildConfig.VERSION_CODE,
                 versionName = BuildConfig.VERSION_NAME
@@ -195,6 +259,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 MacroMonitorService.syncMonitorState(getApplication(), enabledCount)
             }
         }
+        startAutoCloudBackupObservers()
     }
 
     private val _isConfigLoaded = MutableStateFlow(false)
@@ -639,7 +704,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingSharedGroupTurn = MutableStateFlow<Pair<String, String>?>(null)
 
-    private val _pendingMessageToSend = MutableStateFlow<Triple<Long, String, String?>?>(null)
+    private data class PendingChatMessage(
+        val conversationId: Long,
+        val text: String,
+        val imagePath: String?,
+        val audioPath: String?,
+        val audioDurationMs: Long,
+        val audioWaveform: String
+    )
+
+    private val _pendingMessageToSend = MutableStateFlow<PendingChatMessage?>(null)
     private val _pendingGroupTurn = MutableStateFlow<Pair<Long, String>?>(null)
     private val _pendingCallAfterApiKey = MutableStateFlow<Pair<PendingCallTarget, CallIntegrationMode>?>(null)
     private val _pendingNovelChoice = MutableStateFlow<Pair<Long, String>?>(null)
@@ -1037,35 +1111,64 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun sendMessage(conversationId: Long, text: String, imagePath: String? = null) {
+    fun sendMessage(
+        conversationId: Long,
+        text: String,
+        imagePath: String? = null,
+        audioPath: String? = null,
+        audioDurationMs: Long = 0L,
+        audioWaveform: String = ""
+    ) {
         val cleanText = text.trim()
         val cleanImage = imagePath?.takeIf { it.isNotBlank() }
-        if (cleanText.isBlank() && cleanImage == null) return
+        val cleanAudio = audioPath?.takeIf { it.isNotBlank() }
+        if (cleanText.isBlank() && cleanImage == null && cleanAudio == null) return
 
         onUserSessionActive()
 
         val isGroup = (_ephemeralConversations.value[conversationId]
             ?: conversations.value.firstOrNull { it.id == conversationId })?.isGroup == true
         if (!isGroup && !apiConfig.value.isAiReady) {
-            _pendingMessageToSend.value = Triple(conversationId, cleanText, cleanImage)
+            _pendingMessageToSend.value = PendingChatMessage(
+                conversationId = conversationId,
+                text = cleanText,
+                imagePath = cleanImage,
+                audioPath = cleanAudio,
+                audioDurationMs = audioDurationMs,
+                audioWaveform = audioWaveform
+            )
             openApiKeySheet()
             return
         }
 
-        launchSend(conversationId, cleanText, cleanImage)
+        launchSend(conversationId, cleanText, cleanImage, cleanAudio, audioDurationMs, audioWaveform)
     }
 
-    private fun launchSend(conversationId: Long, text: String, imagePath: String? = null) {
+    private fun launchSend(
+        conversationId: Long,
+        text: String,
+        imagePath: String? = null,
+        audioPath: String? = null,
+        audioDurationMs: Long = 0L,
+        audioWaveform: String = ""
+    ) {
         if (_sendingConversationIds.value.contains(conversationId)) return
         val useEphemeral = conversationId < 0L || isDoNotSaveOffline()
         if (useEphemeral) {
-            launchEphemeralSend(conversationId, text, imagePath)
+            launchEphemeralSend(conversationId, text, imagePath, audioPath, audioDurationMs, audioWaveform)
             return
         }
         viewModelScope.launch {
             _sendingConversationIds.value = _sendingConversationIds.value + conversationId
             try {
-                val res = repository.sendMessage(conversationId, text, imagePath)
+                val res = repository.sendMessage(
+                    conversationId = conversationId,
+                    rawText = text,
+                    imagePath = imagePath,
+                    audioPath = audioPath,
+                    audioDurationMs = audioDurationMs,
+                    audioWaveform = audioWaveform
+                )
                 if (res.isSuccess) {
                     val conv = repository.getConversationOnce(conversationId)
                     if (conv != null && !conv.isGroup && !conv.isOfflineOnly) {
@@ -1084,7 +1187,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun launchEphemeralSend(conversationId: Long, text: String, imagePath: String? = null) {
+    private fun launchEphemeralSend(
+        conversationId: Long,
+        text: String,
+        imagePath: String? = null,
+        audioPath: String? = null,
+        audioDurationMs: Long = 0L,
+        audioWaveform: String = ""
+    ) {
         viewModelScope.launch {
             _sendingConversationIds.value = _sendingConversationIds.value + conversationId
             try {
@@ -1098,18 +1208,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     role = MessageRole.USER,
                     content = text,
                     timestamp = now,
-                    imagePath = imagePath
+                    imagePath = imagePath,
+                    audioPath = audioPath,
+                    audioDurationMs = audioDurationMs.coerceAtLeast(0L),
+                    audioWaveform = audioWaveform
                 )
                 val currentEph = _ephemeralMessages.value[conversationId].orEmpty() + userMsg
                 _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to currentEph)
 
                 if (conversationId < 0L) {
                     val previewSnippet = when {
+                        !audioPath.isNullOrBlank() && text.isBlank() ->
+                            "🎤 Mensaje de voz (${formatVoiceDuration(audioDurationMs)})"
+                        !audioPath.isNullOrBlank() -> "🎤 ${text.replace('\n', ' ')}"
                         !imagePath.isNullOrBlank() && text.isBlank() -> "📷 Imagen"
                         !imagePath.isNullOrBlank() -> "📷 ${text.replace('\n', ' ')}"
                         else -> text.replace('\n', ' ')
                     }
-                    val titleSource = text.ifBlank { "📷 Imagen" }.replace('\n', ' ')
+                    val titleSource = text.ifBlank {
+                        if (!audioPath.isNullOrBlank()) "🎤 Nota de voz" else "📷 Imagen"
+                    }.replace('\n', ' ')
                     val updatedTitle = if (!conv.isGroup && conv.title == conv.personaName) {
                         titleSource.take(38).let { if (titleSource.length > 38) "$it…" else it }
                     } else {
@@ -1388,6 +1506,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val list = _ephemeralMessages.value[conversationId].orEmpty()
             val idx = list.indexOfFirst { it.id == messageId }
             if (idx >= 0) {
+                val removed = list.drop(idx + 1)
+                removed.forEach { msg ->
+                    if (!msg.audioPath.isNullOrBlank()) {
+                        viewModelScope.launch { AvatarStorage.deleteChatAudioIfOwned(msg.audioPath) }
+                    }
+                }
                 _ephemeralMessages.value = _ephemeralMessages.value + (
                     conversationId to list.take(idx + 1)
                     )
@@ -1402,8 +1526,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteSingleMessage(messageId: Long, conversationId: Long) {
         if (messageId < 0L || conversationId < 0L) {
-            val list = _ephemeralMessages.value[conversationId].orEmpty()
-                .filterNot { it.id == messageId }
+            val existing = _ephemeralMessages.value[conversationId].orEmpty()
+            val target = existing.firstOrNull { it.id == messageId }
+            if (target != null && !target.audioPath.isNullOrBlank()) {
+                viewModelScope.launch { AvatarStorage.deleteChatAudioIfOwned(target.audioPath) }
+            }
+            val list = existing.filterNot { it.id == messageId }
             _ephemeralMessages.value = _ephemeralMessages.value + (conversationId to list)
             return
         }
@@ -1423,6 +1551,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun discardEphemeralSession(conversationId: Long) {
+        _ephemeralMessages.value[conversationId].orEmpty().forEach { msg ->
+            if (!msg.audioPath.isNullOrBlank()) {
+                viewModelScope.launch { AvatarStorage.deleteChatAudioIfOwned(msg.audioPath) }
+            }
+        }
         if (conversationId < 0L) {
             val conv = _ephemeralConversations.value[conversationId]
             val profile = conv?.let { aiProfiles.value.firstOrNull { p -> p.id == it.personaId } }
@@ -1451,6 +1584,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteConversation(conversationId: Long) {
         if (conversationId < 0L) {
+            _ephemeralMessages.value[conversationId].orEmpty().forEach { msg ->
+                if (!msg.audioPath.isNullOrBlank()) {
+                    viewModelScope.launch { AvatarStorage.deleteChatAudioIfOwned(msg.audioPath) }
+                }
+            }
             if (_selectedConversationId.value == conversationId) {
                 _selectedConversationId.value = null
             }
@@ -1459,11 +1597,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            val existingConv = repository.getConversationOnce(conversationId)
             if (_selectedConversationId.value == conversationId) {
                 _selectedConversationId.value = null
             }
             _ephemeralMessages.value = _ephemeralMessages.value - conversationId
             repository.deleteConversation(conversationId)
+            if (existingConv != null && restoredCloudUid != null) {
+                CloudBackupManager.deleteConversationFromCloud(getApplication(), existingConv)
+            }
         }
     }
 
@@ -1604,6 +1746,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteAiProfile(profileId: String) {
         viewModelScope.launch {
+            val singleConvs = database.chatDao().getSingleConversationsOnce()
+                .filter { it.personaId == profileId }
             val currentConv = activeConversation.value
             if (currentConv != null && !currentConv.isGroup && currentConv.personaId == profileId) {
                 _selectedConversationId.value = null
@@ -1616,6 +1760,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _ephemeralMessages.value = _ephemeralMessages.value - removedEphemeralIds
             }
             repository.deleteAiProfile(profileId)
+            if (restoredCloudUid != null) {
+                CloudBackupManager.deleteAiProfileFromCloud(getApplication(), profileId)
+                singleConvs.forEach { conv ->
+                    CloudBackupManager.deleteConversationFromCloud(getApplication(), conv)
+                }
+            }
             _isAiEditorOpen.value = false
             _editingAiProfile.value = null
         }
@@ -1665,7 +1815,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _pendingNovelOpeningConvId.value = null
             val ready = provider == AiProvider.GEMINI_NANO || apiKey.isNotBlank()
             if (pending != null && ready) {
-                launchSend(pending.first, pending.second, pending.third)
+                launchSend(
+                    conversationId = pending.conversationId,
+                    text = pending.text,
+                    imagePath = pending.imagePath,
+                    audioPath = pending.audioPath,
+                    audioDurationMs = pending.audioDurationMs,
+                    audioWaveform = pending.audioWaveform
+                )
             } else if (pendingGroup != null && ready) {
                 launchGroupAiTurn(pendingGroup.first, pendingGroup.second)
             } else if (pendingShared != null && ready) {
@@ -1714,24 +1871,67 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _showUserProfileSheet.value = false
     }
 
+    fun setDeveloperMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setDeveloperMode(enabled)
+            if (enabled) {
+                _mostUsedAiInfo.value = repository.resolveMostUsedAi()
+            }
+        }
+    }
+
+    fun setForceJustAiOnLaunch(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setForceJustAiOnLaunch(enabled)
+        }
+    }
+
+    fun refreshMostUsedAiInfo() {
+        viewModelScope.launch {
+            _mostUsedAiInfo.value = repository.resolveMostUsedAi()
+        }
+    }
+
+    fun triggerJustAiEasterEggManually() {
+        viewModelScope.launch {
+            val resolved = repository.resolveMostUsedAi()
+            _mostUsedAiInfo.value = resolved
+            _justAiEasterEgg.value = JustAiEasterEggState(
+                aiName = resolved.displayName,
+                isManual = true
+            )
+        }
+    }
+
+    fun dismissJustAiEasterEgg() {
+        _justAiEasterEgg.value = null
+    }
+
     fun saveUserProfile(
         name: String,
         username: String,
         avatarPath: String?,
         bannerPath: String?,
-        aboutForAi: String
+        aboutForAi: String,
+        onResult: (com.example.data.preferences.UserProfileSaveResult) -> Unit = {}
     ) {
         viewModelScope.launch {
-            repository.saveUserProfile(name, username, avatarPath, bannerPath, aboutForAi)
-            FirestoreSyncManager.syncUserData(
-                context = getApplication(),
-                profileName = name,
-                username = username,
-                avatarPath = avatarPath,
-                bannerPath = bannerPath,
-                aboutForAi = aboutForAi
-            )
+            val result = repository.saveUserProfile(name, username, avatarPath, bannerPath, aboutForAi)
+            val updatedConfig = repository.apiConfigFlow.first()
+            val uid = Firebase.auth.currentUser?.uid
+            if (uid != null && restoredCloudUid == uid) {
+                FirestoreSyncManager.syncUserData(
+                    context = getApplication(),
+                    profileName = name,
+                    username = updatedConfig.userUsername,
+                    avatarPath = avatarPath,
+                    bannerPath = bannerPath,
+                    aboutForAi = aboutForAi
+                )
+                scheduleCloudBackup(delayMs = 300L)
+            }
             _showUserProfileSheet.value = false
+            onResult(result)
         }
     }
 
@@ -2189,6 +2389,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         relationshipProgress: Int,
         stage: String,
         botUserPerception: String,
+        isNsfwAllowed: Boolean,
         tagline: String,
         personality: String,
         behaviorInstructions: String
@@ -2201,6 +2402,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 relationshipProgress = relationshipProgress,
                 stage = stage,
                 botUserPerception = botUserPerception,
+                isNsfwAllowed = isNsfwAllowed,
                 tagline = tagline,
                 personality = personality,
                 behaviorInstructions = behaviorInstructions
@@ -2326,6 +2528,186 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _appUpdatedNoticeVersion.value = null
     }
 
+    private fun startAutoCloudBackupObservers() {
+        val dataChangesFlow = merge(
+            repository.aiProfilesFlow.drop(1),
+            repository.conversationsFlow.drop(1),
+            repository.messagesChangeTokenFlow.drop(1),
+            repository.allMacrosFlow.drop(1),
+            repository.allCalendarEventsFlow.drop(1),
+            repository.userNotebookPagesFlow.drop(1),
+            repository.allAiDiaryPagesFlow.drop(1),
+            repository.allVirtualHomeCompanionsFlow.drop(1),
+            repository.apiConfigFlow
+                .map { cfg ->
+                    cfg.copy(
+                        apiKey = "",
+                        lastUserActivityAt = 0L,
+                        lastAccountUid = "",
+                        accountEmail = "",
+                        accountDisplayName = "",
+                        accountPhotoUrl = "",
+                        lastKnownVersionCode = 0,
+                        lastKnownVersionName = ""
+                    )
+                }
+                .distinctUntilChanged()
+                .drop(1)
+        )
+
+        viewModelScope.launch {
+            dataChangesFlow.collect {
+                val uid = _firebaseUid.value ?: return@collect
+                if (!isRestoringFromCloud && restoredCloudUid == uid) {
+                    scheduleCloudBackup()
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            isOffline.drop(1).distinctUntilChanged().collect { offline ->
+                if (!offline) {
+                    val uid = Firebase.auth.currentUser?.uid ?: return@collect
+                    if (restoredCloudUid != uid) {
+                        triggerCloudRestoreSession()
+                    } else if (!isRestoringFromCloud) {
+                        scheduleCloudBackup(delayMs = 800L)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerCloudRestoreSession(forceRefresh: Boolean = false) {
+        cloudRestoreJob?.cancel()
+        cloudRestoreJob = viewModelScope.launch {
+            restoreOrMergeCloudSessionInternal(forceRefresh = forceRefresh)
+        }
+    }
+
+    private suspend fun restoreOrMergeCloudSessionInternal(forceRefresh: Boolean = false) {
+        val user = Firebase.auth.currentUser ?: return
+        val uid = user.uid
+        if (!forceRefresh && restoredCloudUid == uid) return
+        cloudSyncDebounceJob?.cancel()
+        isRestoringFromCloud = true
+        _cloudSyncState.value = CloudSyncState.Syncing
+        try {
+            val lastAccountUid = configStore.getLastAccountUid()
+            val isAccountSwitch = lastAccountUid.isNotBlank() && lastAccountUid != uid
+            val restoreResult = CloudBackupManager.restoreOrMergeFromCloud(
+                context = getApplication(),
+                chatDao = database.chatDao(),
+                configStore = configStore,
+                isAccountSwitch = isAccountSwitch
+            )
+            if (restoreResult.isSuccess) {
+                repository.ensureDefaultProfiles()
+                repository.ensureDefaultNotebookPage()
+                if (isAccountSwitch) {
+                    _selectedConversationId.value = null
+                    _selectedSharedChatId.value = null
+                    clearAllEphemeralState()
+                }
+                restoredCloudUid = uid
+                val uploadResult = CloudBackupManager.syncAllUserDataToCloud(
+                    context = getApplication(),
+                    chatDao = database.chatDao(),
+                    configStore = configStore
+                )
+                _cloudSyncState.value = uploadResult.fold(
+                    onSuccess = { CloudSyncState.Synced(it) },
+                    onFailure = { CloudSyncState.Synced(restoreResult.getOrDefault(System.currentTimeMillis())) }
+                )
+            } else {
+                val errMsg = restoreResult.exceptionOrNull()?.localizedMessage ?: "No se pudo sincronizar"
+                _cloudSyncState.value = CloudSyncState.Error(errMsg)
+            }
+        } finally {
+            delay(150L)
+            isRestoringFromCloud = false
+        }
+    }
+
+    fun scheduleCloudBackup(delayMs: Long = 1_500L) {
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        if (isRestoringFromCloud || restoredCloudUid != uid) return
+        cloudSyncDebounceJob?.cancel()
+        cloudSyncDebounceJob = viewModelScope.launch {
+            delay(delayMs)
+            val activeUid = Firebase.auth.currentUser?.uid ?: return@launch
+            if (isRestoringFromCloud || restoredCloudUid != activeUid) return@launch
+            if (NetworkStatusHelper.isOffline(getApplication())) return@launch
+            _cloudSyncState.value = CloudSyncState.Syncing
+            val result = CloudBackupManager.syncAllUserDataToCloud(
+                context = getApplication(),
+                chatDao = database.chatDao(),
+                configStore = configStore
+            )
+            _cloudSyncState.value = result.fold(
+                onSuccess = { CloudSyncState.Synced(it) },
+                onFailure = { CloudSyncState.Error(it.localizedMessage ?: "Error al sincronizar") }
+            )
+        }
+    }
+
+    suspend fun signInWithGoogle(context: Context): Result<Boolean> {
+        val authResult = AuthManager.signInWithGoogle(context)
+        return if (authResult.isSuccess) {
+            val uid = Firebase.auth.currentUser?.uid
+            _firebaseUid.value = uid
+            if (!uid.isNullOrBlank()) {
+                restoreOrMergeCloudSessionInternal(forceRefresh = true)
+            }
+            Result.success(true)
+        } else {
+            Result.failure(authResult.exceptionOrNull() ?: Exception("No se pudo iniciar sesión con Google"))
+        }
+    }
+
+    fun signOutGoogle(onCompleted: () -> Unit = {}) {
+        viewModelScope.launch {
+            cloudSyncDebounceJob?.cancel()
+            cloudRestoreJob?.cancel()
+            if (Firebase.auth.currentUser != null && !NetworkStatusHelper.isOffline(getApplication())) {
+                withContext(NonCancellable) {
+                    CloudBackupManager.syncAllUserDataToCloud(
+                        context = getApplication(),
+                        chatDao = database.chatDao(),
+                        configStore = configStore
+                    )
+                }
+            }
+            restoredCloudUid = null
+            CloudBackupManager.resetSessionTracking()
+            AuthManager.signOut()
+            _firebaseUid.value = null
+            _selectedSharedChatId.value = null
+            _cloudSyncState.value = CloudSyncState.Idle
+            onCompleted()
+        }
+    }
+
+    fun syncCloudNow() {
+        val user = Firebase.auth.currentUser ?: return
+        viewModelScope.launch {
+            if (restoredCloudUid != user.uid) {
+                restoreOrMergeCloudSessionInternal(forceRefresh = true)
+                return@launch
+            }
+            _cloudSyncState.value = CloudSyncState.Syncing
+            val result = CloudBackupManager.syncAllUserDataToCloud(
+                context = getApplication(),
+                chatDao = database.chatDao(),
+                configStore = configStore
+            )
+            _cloudSyncState.value = result.fold(
+                onSuccess = { CloudSyncState.Synced(it) },
+                onFailure = { CloudSyncState.Error(it.localizedMessage ?: "Error al sincronizar") }
+            )
+        }
+    }
+
     fun onUserSessionActive() {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
@@ -2333,15 +2715,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val currentUser = Firebase.auth.currentUser
             if (currentUser != null) {
                 _firebaseUid.value = currentUser.uid
-                FirestoreSyncManager.syncUserData(
-                    context = getApplication(),
-                    profileName = updatedConfig.userName.ifBlank { currentUser.displayName ?: "Usuario" },
-                    username = updatedConfig.userUsername,
-                    avatarPath = updatedConfig.userAvatarPath
-                        ?: if (!updatedConfig.hasUserProfile) currentUser.photoUrl?.toString() else null,
-                    bannerPath = updatedConfig.userFullBodyPhotoPath,
-                    aboutForAi = updatedConfig.userAboutForAi
-                )
+                if (restoredCloudUid != currentUser.uid) {
+                    if (cloudRestoreJob?.isActive != true) {
+                        restoreOrMergeCloudSessionInternal()
+                    }
+                } else {
+                    FirestoreSyncManager.syncUserData(
+                        context = getApplication(),
+                        profileName = updatedConfig.userName.ifBlank { currentUser.displayName ?: "Usuario" },
+                        username = updatedConfig.userUsername,
+                        avatarPath = updatedConfig.userAvatarPath
+                            ?: if (!updatedConfig.hasUserProfile) currentUser.photoUrl?.toString() else null,
+                        bannerPath = updatedConfig.userFullBodyPhotoPath,
+                        aboutForAi = updatedConfig.userAboutForAi
+                    )
+                }
             }
             ChatReminderManager.syncReminder(
                 context = getApplication(),

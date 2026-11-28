@@ -487,6 +487,119 @@ class MacroPersistenceTest {
         context.deleteDatabase(dbName)
     }
 
+    @Test
+    fun `migration 17 to 18 adds voice message audio columns to messages`() {
+        val dbName = "migration_17_18_test.db"
+        context.deleteDatabase(dbName)
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(17) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `messages` (
+                                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                `conversationId` INTEGER NOT NULL,
+                                `role` TEXT NOT NULL,
+                                `content` TEXT NOT NULL,
+                                `timestamp` INTEGER NOT NULL,
+                                `modelUsed` TEXT NOT NULL DEFAULT '',
+                                `isEdited` INTEGER NOT NULL DEFAULT 0,
+                                `senderPersonaId` TEXT,
+                                `statAffectionDelta` INTEGER NOT NULL DEFAULT 0,
+                                `statDisgustDelta` INTEGER NOT NULL DEFAULT 0,
+                                `statProgressDelta` INTEGER NOT NULL DEFAULT 0,
+                                `hasStatDelta` INTEGER NOT NULL DEFAULT 0,
+                                `imagePath` TEXT,
+                                `choicesJson` TEXT NOT NULL DEFAULT '[]',
+                                `sceneMood` TEXT NOT NULL DEFAULT '',
+                                `sceneLocation` TEXT NOT NULL DEFAULT ''
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            INSERT INTO `messages` (
+                                `id`, `conversationId`, `role`, `content`, `timestamp`
+                            ) VALUES (1, 10, 'user', 'Hola', 1700000000)
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+
+        val writable = helper.writableDatabase
+        NexoDatabase.MIGRATION_17_18.migrate(writable)
+
+        writable.query("SELECT id, content, audioPath, audioDurationMs, audioWaveform FROM messages WHERE id = 1").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("Hola", cursor.getString(1))
+            assertTrue(cursor.isNull(2))
+            assertEquals(0L, cursor.getLong(3))
+            assertEquals("", cursor.getString(4))
+        }
+
+        writable.close()
+        context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun `migration 18 to 19 adds isNsfwAllowed to ai_profiles`() {
+        val dbName = "migration_18_19_test.db"
+        context.deleteDatabase(dbName)
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(18) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `ai_profiles` (
+                                `id` TEXT PRIMARY KEY NOT NULL,
+                                `name` TEXT NOT NULL,
+                                `tagline` TEXT NOT NULL,
+                                `personality` TEXT NOT NULL,
+                                `behaviorInstructions` TEXT NOT NULL,
+                                `responseStyle` TEXT NOT NULL,
+                                `avatarType` TEXT NOT NULL,
+                                `isBuiltIn` INTEGER NOT NULL,
+                                `updatedAt` INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            INSERT INTO `ai_profiles` (
+                                `id`, `name`, `tagline`, `personality`, `behaviorInstructions`,
+                                `responseStyle`, `avatarType`, `isBuiltIn`, `updatedAt`
+                            ) VALUES ('yume', 'Yume', 'Tag', 'Pers', 'Beh', 'balanced', 'orb', 1, 1000)
+                            """.trimIndent()
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+
+        val writable = helper.writableDatabase
+        NexoDatabase.MIGRATION_18_19.migrate(writable)
+
+        writable.query("SELECT id, name, isNsfwAllowed FROM ai_profiles WHERE id = 'yume'").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertEquals("yume", cursor.getString(0))
+            assertEquals("Yume", cursor.getString(1))
+            assertEquals(0, cursor.getInt(2))
+        }
+
+        writable.close()
+        context.deleteDatabase(dbName)
+    }
+
     private fun createProfile(id: String, name: String): AiProfileEntity =
         AiProfileEntity(
             id = id,

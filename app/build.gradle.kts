@@ -13,11 +13,11 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.yumechat.beta"
+    applicationId = "com.yumechat.last"
     minSdk = 26
     targetSdk = 36
-    versionCode = 4
-    versionName = "0.1.2"
+    versionCode = 5
+    versionName = "0.2.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

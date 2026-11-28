@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -116,6 +117,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.local.MostUsedAiInfo
 import com.example.data.preferences.AiProvider
 import com.example.data.preferences.ApiConfig
 import com.example.data.preferences.ApiConfigStore
@@ -151,7 +153,12 @@ fun ApiKeySettingsSheet(
     onChatReminderEnabledChange: (Boolean) -> Unit,
     onChatReminderIntervalChange: (Int) -> Unit,
     onSendTestReminder: suspend () -> Boolean,
-    onOpenTutorial: () -> Unit = {}
+    onOpenTutorial: () -> Unit = {},
+    mostUsedAiInfo: MostUsedAiInfo = MostUsedAiInfo("nexo", "Yume", 0),
+    onRefreshMostUsedAi: () -> Unit = {},
+    onTriggerJustAiEasterEgg: () -> Unit = {},
+    onForceJustAiOnLaunchChange: (Boolean) -> Unit = {},
+    onDisableDeveloperMode: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
@@ -169,6 +176,7 @@ fun ApiKeySettingsSheet(
     var supportFeedbackMessage by remember { mutableStateOf<String?>(null) }
     var selectedSupportPresetIndex by remember { mutableStateOf<Int?>(null) }
     var testReminderSent by remember { mutableStateOf(false) }
+    var showDeveloperOptionsSheet by rememberSaveable { mutableStateOf(false) }
     var hasNotifPerm by remember {
         mutableStateOf(MacroPermissionHelper.hasNotificationPermission(context))
     }
@@ -1468,6 +1476,79 @@ fun ApiKeySettingsSheet(
                 }
             }
 
+            // 5c. Developer Options Card (visible only after developer access in Profile)
+            if (currentConfig.isDeveloperMode) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.38f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.42f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable {
+                            onRefreshMostUsedAi()
+                            showDeveloperOptionsSheet = true
+                        }
+                        .testTag("settings_developer_options_card")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(14.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.BugReport,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.developer_options_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.tertiaryContainer
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.developer_badge_short),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = stringResource(R.string.developer_options_settings_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                }
+            }
+
             // 6. App Version & Update Data Preservation Card
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -1913,6 +1994,20 @@ fun ApiKeySettingsSheet(
                 }
             }
         }
+    }
+
+    if (showDeveloperOptionsSheet && currentConfig.isDeveloperMode) {
+        DeveloperOptionsSheet(
+            mostUsedAiInfo = mostUsedAiInfo,
+            forceJustAiOnLaunch = currentConfig.forceJustAiOnLaunch,
+            onDismiss = { showDeveloperOptionsSheet = false },
+            onTriggerJustAiEasterEgg = onTriggerJustAiEasterEgg,
+            onForceJustAiOnLaunchChange = onForceJustAiOnLaunchChange,
+            onDisableDeveloperMode = {
+                showDeveloperOptionsSheet = false
+                onDisableDeveloperMode()
+            }
+        )
     }
 }
 

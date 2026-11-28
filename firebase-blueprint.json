@@ -2,62 +2,292 @@
   "entities": {
     "AiProfile": {
       "title": "AiProfile",
-      "description": "AI character profile",
+      "description": "AI character profile with personality, voice settings, avatar, and relationship stats",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
+        "nickname": { "type": "string" },
         "tagline": { "type": "string" },
+        "appearance": { "type": "string" },
         "personality": { "type": "string" },
-        "updatedAt": { "type": "integer" }
+        "behaviorInstructions": { "type": "string" },
+        "responseStyle": { "type": "string" },
+        "avatarType": { "type": "string" },
+        "avatarDataUri": { "type": "string" },
+        "openingPrompt": { "type": "string" },
+        "voiceMode": { "type": "string" },
+        "voicePresetId": { "type": "string" },
+        "voicePrompt": { "type": "string" },
+        "relationshipStage": { "type": "string" },
+        "affection": { "type": "integer" },
+        "disgust": { "type": "integer" },
+        "relationshipProgress": { "type": "integer" },
+        "botUserPerception": { "type": "string" },
+        "isBuiltIn": { "type": "boolean" },
+        "updatedAt": { "type": "integer" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
       },
-      "required": ["id", "name"]
+      "required": ["id", "name", "updatedAt", "cloudUpdatedAt"]
     },
     "Conversation": {
       "title": "Conversation",
-      "description": "Chat conversation",
+      "description": "Local 1-on-1, group, or visual novel chat conversation backed up per user",
       "type": "object",
       "properties": {
-        "id": { "type": "integer" },
+        "localId": { "type": "integer" },
         "title": { "type": "string" },
         "personaId": { "type": "string" },
-        "updatedAt": { "type": "integer" }
+        "personaName": { "type": "string" },
+        "personaTagline": { "type": "string" },
+        "lastMessagePreview": { "type": "string" },
+        "updatedAt": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "isGroup": { "type": "boolean" },
+        "participantIds": { "type": "string" },
+        "isOfflineOnly": { "type": "boolean" },
+        "isVisualNovel": { "type": "boolean" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
       },
-      "required": ["id", "title"]
+      "required": ["localId", "title", "personaId", "createdAt", "updatedAt", "cloudUpdatedAt"]
     },
     "Message": {
       "title": "Message",
-      "description": "Chat message",
+      "description": "Chat or visual novel message including relationship stat deltas and attachments",
       "type": "object",
       "properties": {
-        "id": { "type": "integer" },
-        "conversationId": { "type": "integer" },
+        "localId": { "type": "integer" },
+        "conversationLocalId": { "type": "integer" },
         "role": { "type": "string" },
         "content": { "type": "string" },
-        "timestamp": { "type": "integer" }
+        "timestamp": { "type": "integer" },
+        "modelUsed": { "type": "string" },
+        "isEdited": { "type": "boolean" },
+        "senderPersonaId": { "type": "string" },
+        "statAffectionDelta": { "type": "integer" },
+        "statDisgustDelta": { "type": "integer" },
+        "statProgressDelta": { "type": "integer" },
+        "hasStatDelta": { "type": "boolean" },
+        "imageDataUri": { "type": "string" },
+        "audioDataUri": { "type": "string" },
+        "audioDurationMs": { "type": "integer" },
+        "audioWaveform": { "type": "string" },
+        "choicesJson": { "type": "string" },
+        "sceneMood": { "type": "string" },
+        "sceneLocation": { "type": "string" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
       },
-      "required": ["id", "conversationId", "content"]
+      "required": ["localId", "conversationLocalId", "role", "timestamp", "cloudUpdatedAt"]
+    },
+    "AiMacro": {
+      "title": "AiMacro",
+      "description": "Notification trigger macro rule linked to one or more AI personas",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "personaId": { "type": "string" },
+        "title": { "type": "string" },
+        "triggerType": { "type": "string" },
+        "targetPackage": { "type": "string" },
+        "targetAppName": { "type": "string" },
+        "triggerContext": { "type": "string" },
+        "cooldownMinutes": { "type": "integer" },
+        "isEnabled": { "type": "boolean" },
+        "lastTriggeredAt": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "isGlobal": { "type": "boolean" },
+        "category": { "type": "string" },
+        "assignedPersonaIds": { "type": "string" },
+        "allowReply": { "type": "boolean" },
+        "maxReplyTurns": { "type": "integer" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["localId", "title", "triggerType", "createdAt", "cloudUpdatedAt"]
+    },
+    "CalendarEvent": {
+      "title": "CalendarEvent",
+      "description": "Shared memory or calendar event associated with an AI character",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "personaId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "authorType": { "type": "string" },
+        "moodTag": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["localId", "personaId", "dateKey", "title", "createdAt", "cloudUpdatedAt"]
     },
     "NotebookPage": {
       "title": "NotebookPage",
-      "description": "User notebook page",
+      "description": "User canvas notebook page with strokes, stickers, and notes",
       "type": "object",
       "properties": {
-        "id": { "type": "integer" },
+        "localId": { "type": "integer" },
+        "pageOrder": { "type": "integer" },
+        "title": { "type": "string" },
+        "noteText": { "type": "string" },
+        "coverColorId": { "type": "string" },
+        "paperStyle": { "type": "string" },
+        "strokesJson": { "type": "string" },
+        "stickersJson": { "type": "string" },
+        "updatedAt": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["localId", "pageOrder", "createdAt", "updatedAt", "cloudUpdatedAt"]
+    },
+    "AiDiaryPage": {
+      "title": "AiDiaryPage",
+      "description": "AI character personal daily diary entry",
+      "type": "object",
+      "properties": {
+        "localId": { "type": "integer" },
+        "personaId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "pageNumber": { "type": "integer" },
+        "isOriginPage": { "type": "boolean" },
         "title": { "type": "string" },
         "content": { "type": "string" },
-        "updatedAt": { "type": "integer" }
+        "moodTag": { "type": "string" },
+        "revisionCount": { "type": "integer" },
+        "lastSyncedMsgTimestamp": { "type": "integer" },
+        "createdAt": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
       },
-      "required": ["id"]
+      "required": ["localId", "personaId", "dateKey", "title", "createdAt", "updatedAt", "cloudUpdatedAt"]
+    },
+    "VirtualHomeCompanion": {
+      "title": "VirtualHomeCompanion",
+      "description": "Virtual Home 2D sprite companion state, positions, and baby data",
+      "type": "object",
+      "properties": {
+        "personaId": { "type": "string" },
+        "aiFullBodyDataUri": { "type": "string" },
+        "aiSpriteDataUri": { "type": "string" },
+        "aiSpriteDnaJson": { "type": "string" },
+        "spriteStyleId": { "type": "string" },
+        "userPosX": { "type": "number" },
+        "userPosY": { "type": "number" },
+        "aiPosX": { "type": "number" },
+        "aiPosY": { "type": "number" },
+        "hasBaby": { "type": "boolean" },
+        "babyName": { "type": "string" },
+        "babySpriteDataUri": { "type": "string" },
+        "babyDnaJson": { "type": "string" },
+        "babyTraitsSummary": { "type": "string" },
+        "babyArrivedAt": { "type": "integer" },
+        "totalInteractions": { "type": "integer" },
+        "updatedAt": { "type": "integer" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["personaId", "updatedAt", "cloudUpdatedAt"]
     },
     "UserConfig": {
       "title": "UserConfig",
-      "description": "User profile and preferences",
+      "description": "User profile, appearance/theme preferences, sprites, categories, and non-secret AI settings",
       "type": "object",
       "properties": {
         "userName": { "type": "string" },
-        "userAvatarPath": { "type": "string" }
-      }
+        "userUsername": { "type": "string" },
+        "userAvatarPath": { "type": "string" },
+        "userBannerPath": { "type": "string" },
+        "userAboutForAi": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "userFullBodyDataUri": { "type": "string" },
+        "userSpriteDataUri": { "type": "string" },
+        "userSpriteDnaJson": { "type": "string" },
+        "virtualHomeStyleId": { "type": "string" },
+        "provider": { "type": "string" },
+        "model": { "type": "string" },
+        "customBaseUrl": { "type": "string" },
+        "themeMode": { "type": "string" },
+        "themePalette": { "type": "string" },
+        "bubbleShapeStyle": { "type": "string" },
+        "chatBackgroundStyle": { "type": "string" },
+        "chatWallpaperDataUri": { "type": "string" },
+        "chatWallpaperOpacity": { "type": "number" },
+        "chatWallpaperDim": { "type": "number" },
+        "chatWallpaperBlurDp": { "type": "number" },
+        "chatWallpaperScaleMode": { "type": "string" },
+        "chatBubbleOpacity": { "type": "number" },
+        "chatTextScale": { "type": "number" },
+        "customOutgoingBubbleColor": { "type": "integer" },
+        "customIncomingBubbleColor": { "type": "integer" },
+        "macroOnboardingShown": { "type": "boolean" },
+        "betaWelcomeShown": { "type": "boolean" },
+        "appTutorialShown": { "type": "boolean" },
+        "chatReminderEnabled": { "type": "boolean" },
+        "chatReminderIntervalHours": { "type": "integer" },
+        "offlineChatStorageMode": { "type": "string" },
+        "appLanguage": { "type": "string" },
+        "deletedBuiltInPersonaIds": { "type": "array", "items": { "type": "string" } },
+        "customMacroCategories": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "integer" },
+        "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userName", "updatedAt", "cloudUpdatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public YumeFeed user profile with followers and following lists",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "username": { "type": "string" },
+        "email": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "bannerPath": { "type": "string" },
+        "aboutForAi": { "type": "string" },
+        "followersList": { "type": "array", "items": { "type": "string" } },
+        "followingList": { "type": "array", "items": { "type": "string" } },
+        "followersCount": { "type": "integer" },
+        "followingCount": { "type": "integer" },
+        "updatedAt": { "type": "integer" }
+      },
+      "required": ["userId", "displayName"]
+    },
+    "ForumPost": {
+      "title": "ForumPost",
+      "description": "YumeFeed community post with optional image and shared AI message",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatarPath": { "type": "string" },
+        "content": { "type": "string" },
+        "imagePath": { "type": "string" },
+        "sharedAiMessage": { "type": "object" },
+        "createdAt": { "type": "integer" },
+        "likesCount": { "type": "integer" },
+        "likedUserIds": { "type": "array", "items": { "type": "string" } },
+        "commentsCount": { "type": "integer" }
+      },
+      "required": ["authorId", "authorName", "createdAt"]
+    },
+    "ForumComment": {
+      "title": "ForumComment",
+      "description": "Comment on a YumeFeed post",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorUsername": { "type": "string" },
+        "authorAvatarPath": { "type": "string" },
+        "content": { "type": "string" },
+        "createdAt": { "type": "integer" },
+        "isHighlighted": { "type": "boolean" }
+      },
+      "required": ["authorId", "authorName", "content", "createdAt"]
     },
     "SharedChatRoom": {
       "title": "SharedChatRoom",
@@ -124,17 +354,45 @@
       "schema": { "$ref": "#/entities/Message" },
       "description": "Conversation messages subcollection"
     },
+    "/users/{userId}/ai_macros/{macroId}": {
+      "schema": { "$ref": "#/entities/AiMacro" },
+      "description": "User notification macro rules"
+    },
+    "/users/{userId}/calendar_events/{eventId}": {
+      "schema": { "$ref": "#/entities/CalendarEvent" },
+      "description": "User calendar events and memories"
+    },
     "/users/{userId}/notebook_pages/{pageId}": {
       "schema": { "$ref": "#/entities/NotebookPage" },
-      "description": "User notebook pages collection"
+      "description": "User canvas notebook pages collection"
+    },
+    "/users/{userId}/ai_diary_pages/{diaryId}": {
+      "schema": { "$ref": "#/entities/AiDiaryPage" },
+      "description": "User AI personal diary pages"
+    },
+    "/users/{userId}/virtual_home_companions/{personaId}": {
+      "schema": { "$ref": "#/entities/VirtualHomeCompanion" },
+      "description": "User Virtual Home companion sprites, positions, and baby data"
     },
     "/users/{userId}/preferences/config": {
       "schema": { "$ref": "#/entities/UserConfig" },
-      "description": "User preferences and profile document"
+      "description": "User preferences, appearance, and profile document"
     },
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/SocialNotification" },
       "description": "User social notifications for forum likes, comments, and followers"
+    },
+    "/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public YumeFeed user profiles"
+    },
+    "/forum_posts/{postId}": {
+      "schema": { "$ref": "#/entities/ForumPost" },
+      "description": "YumeFeed posts"
+    },
+    "/forum_posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/ForumComment" },
+      "description": "YumeFeed post comments"
     },
     "/shared_chats/{chatId}": {
       "schema": { "$ref": "#/entities/SharedChatRoom" },

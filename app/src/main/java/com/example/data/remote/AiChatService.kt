@@ -13,17 +13,23 @@ import com.example.data.local.VisualNovelChoice
 import com.example.data.local.VirtualSpriteStyle
 import com.example.data.preferences.AiProvider
 import com.example.data.preferences.ApiConfig
+import com.example.voice.formatVoiceDuration
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class AiChatService(
@@ -46,6 +52,7 @@ class AiChatService(
     private val geminiResAdapter = moshi.adapter(GeminiResponse::class.java)
     private val openAiReqAdapter = moshi.adapter(OpenAiOutgoingRequest::class.java)
     private val openAiResAdapter = moshi.adapter(OpenAiResponse::class.java)
+    private val audioTranscriptCache = ConcurrentHashMap<String, String>()
 
     suspend fun generateReply(
         config: ApiConfig,
@@ -1089,43 +1096,87 @@ class AiChatService(
             idx.takeIf { !msg.imagePath.isNullOrBlank() }
         }.takeLast(3).toSet()
 
+        val recentAudioIndices = history.mapIndexedNotNull { idx, msg ->
+            idx.takeIf { !msg.audioPath.isNullOrBlank() }
+        }.takeLast(3).toSet()
+
         val contents = history.mapIndexed { idx, msg ->
-            val b64 = if (idx in recentImageIndices) {
+            val imgB64 = if (idx in recentImageIndices) {
                 AvatarStorage.encodeImageFileToBase64(msg.imagePath)
             } else {
                 null
             }
+            val audioB64 = if (idx in recentAudioIndices) {
+                AvatarStorage.encodeAudioFileToBase64(msg.audioPath)
+            } else {
+                null
+            }
+            val hasAudioPath = !msg.audioPath.isNullOrBlank()
+            val hasImagePath = !msg.imagePath.isNullOrBlank()
+            val durLabel = formatVoiceDuration(msg.audioDurationMs)
+
             val parts = buildList {
-                if (b64 != null) {
+                if (imgB64 != null) {
                     add(
                         GeminiPart(
                             inlineData = GeminiInlineData(
                                 mimeType = "image/jpeg",
-                                data = b64
+                                data = imgB64
                             )
                         )
                     )
-                    add(
-                        GeminiPart(
-                            text = msg.content.ifBlank {
-                                "Observa esta imagen y responde en personaje."
-                            }
-                        )
-                    )
-                } else if (!msg.imagePath.isNullOrBlank()) {
-                    val caption = msg.content.trim()
-                    add(
-                        GeminiPart(
-                            text = if (caption.isBlank()) {
-                                "[Imagen enviada anteriormente]"
-                            } else {
-                                "[Imagen enviada anteriormente] $caption"
-                            }
-                        )
-                    )
-                } else {
-                    add(GeminiPart(text = msg.content))
                 }
+                if (audioB64 != null) {
+                    add(
+                        GeminiPart(
+                            inlineData = GeminiInlineData(
+                                mimeType = "audio/mp4",
+                                data = audioB64
+                            )
+                        )
+                    )
+                }
+                val textBody = when {
+                    audioB64 != null && imgB64 != null -> {
+                        val base = msg.content.trim()
+                        if (base.isBlank()) {
+                            "[Imagen y nota de voz ($durLabel)] Observa la imagen y escucha el mensaje de voz para responder y comentar en personaje."
+                        } else {
+                            "$base\n[Nota de voz adjunta ($durLabel) junto con la imagen. Escúchala y responde en personaje.]"
+                        }
+                    }
+                    audioB64 != null -> {
+                        val base = msg.content.trim()
+                        if (base.isBlank()) {
+                            "[Mensaje de voz del usuario ($durLabel)] Escucha atentamente este audio (lo que dice, su tono y emoción) y comenta o responde sobre ello en personaje."
+                        } else {
+                            "$base\n[Mensaje de voz adjunto ($durLabel). Escúchalo atentamente y comenta sobre lo que dice en personaje.]"
+                        }
+                    }
+                    imgB64 != null -> {
+                        msg.content.ifBlank {
+                            "Observa esta imagen y responde en personaje."
+                        }
+                    }
+                    hasAudioPath -> {
+                        val caption = msg.content.trim()
+                        if (caption.isBlank()) {
+                            "[Mensaje de voz enviado anteriormente ($durLabel)]"
+                        } else {
+                            "[Mensaje de voz enviado anteriormente ($durLabel)] $caption"
+                        }
+                    }
+                    hasImagePath -> {
+                        val caption = msg.content.trim()
+                        if (caption.isBlank()) {
+                            "[Imagen enviada anteriormente]"
+                        } else {
+                            "[Imagen enviada anteriormente] $caption"
+                        }
+                    }
+                    else -> msg.content
+                }
+                add(GeminiPart(text = textBody))
             }
             GeminiContent(
                 role = if (msg.role == MessageRole.USER) "user" else "model",
@@ -1187,18 +1238,55 @@ class AiChatService(
             idx.takeIf { !msg.imagePath.isNullOrBlank() }
         }.takeLast(3).toSet()
 
+        val recentAudioIndices = history.mapIndexedNotNull { idx, msg ->
+            idx.takeIf { !msg.audioPath.isNullOrBlank() }
+        }.takeLast(3).toSet()
+
         val messages = buildList {
             if (systemPrompt.isNotBlank()) {
                 add(OpenAiOutgoingMessage(role = "system", text = systemPrompt))
             }
             history.forEachIndexed { idx, msg ->
                 val role = if (msg.role == MessageRole.USER) "user" else "assistant"
-                val b64 = if (idx in recentImageIndices) {
+                val imgB64 = if (idx in recentImageIndices) {
                     AvatarStorage.encodeImageFileToBase64(msg.imagePath)
                 } else {
                     null
                 }
-                if (b64 != null) {
+                val audioPath = msg.audioPath?.takeIf { it.isNotBlank() }
+                val durLabel = formatVoiceDuration(msg.audioDurationMs)
+                val audioTranscript = if (idx in recentAudioIndices && audioPath != null) {
+                    transcribeAudioWithOpenAi(
+                        normalizedBase = normalizedBase,
+                        apiKey = config.apiKey.trim(),
+                        audioPath = audioPath
+                    )
+                } else {
+                    null
+                }
+
+                if (audioPath != null && idx == history.lastIndex && audioTranscript.isNullOrBlank() && msg.content.isBlank()) {
+                    return Result.failure(
+                        IllegalStateException(
+                            "Este proveedor/endpoint no pudo escuchar el mensaje de voz. Usa Gemini o un endpoint de OpenAI con soporte de audio."
+                        )
+                    )
+                }
+
+                val audioContextLine = when {
+                    !audioTranscript.isNullOrBlank() ->
+                        "[Mensaje de voz del usuario ($durLabel) — Lo que dijo en el audio]: \"$audioTranscript\"\nEscucha y comenta en personaje sobre este mensaje de voz."
+                    audioPath != null ->
+                        "[Mensaje de voz enviado ($durLabel)]"
+                    else -> null
+                }
+
+                val combinedText = listOfNotNull(
+                    audioContextLine,
+                    msg.content.trim().takeIf { it.isNotBlank() }
+                ).joinToString("\n")
+
+                if (imgB64 != null) {
                     add(
                         OpenAiOutgoingMessage(
                             role = role,
@@ -1206,27 +1294,25 @@ class AiChatService(
                             parts = listOf(
                                 OpenAiContentPart(
                                     type = "text",
-                                    text = msg.content.ifBlank {
+                                    text = combinedText.ifBlank {
                                         "Observa esta imagen y responde en personaje."
                                     }
                                 ),
                                 OpenAiContentPart(
                                     type = "image_url",
-                                    image_url = OpenAiImageUrl(url = "data:image/jpeg;base64,$b64")
+                                    image_url = OpenAiImageUrl(url = "data:image/jpeg;base64,$imgB64")
                                 )
                             )
                         )
                     )
                 } else if (!msg.imagePath.isNullOrBlank()) {
-                    val caption = msg.content.trim()
-                    val fallbackText = if (caption.isBlank()) {
-                        "[Imagen enviada anteriormente]"
-                    } else {
-                        "[Imagen enviada anteriormente] $caption"
-                    }
+                    val fallbackText = listOfNotNull(
+                        "[Imagen enviada anteriormente]",
+                        combinedText.takeIf { it.isNotBlank() }
+                    ).joinToString(" ")
                     add(OpenAiOutgoingMessage(role = role, text = fallbackText))
                 } else {
-                    add(OpenAiOutgoingMessage(role = role, text = msg.content))
+                    add(OpenAiOutgoingMessage(role = role, text = combinedText.ifBlank { msg.content }))
                 }
             }
         }
@@ -1260,6 +1346,42 @@ class AiChatService(
             }
             replyText
         }
+    }
+
+    private fun transcribeAudioWithOpenAi(
+        normalizedBase: String,
+        apiKey: String,
+        audioPath: String
+    ): String? {
+        audioTranscriptCache[audioPath]?.let { return it }
+        val file = File(audioPath)
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+        val url = "$normalizedBase/audio/transcriptions"
+        val mediaType = "audio/mp4".toMediaType()
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("file", file.name, file.asRequestBody(mediaType))
+            .addFormDataPart("model", "whisper-1")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .addHeader("Authorization", "Bearer $apiKey")
+            .post(body)
+            .build()
+
+        return runCatching {
+            client.newCall(request).execute().use { response ->
+                if (response.code !in 200..299) return@use null
+                val raw = response.body?.string().orEmpty()
+                val text = JSONObject(raw).optString("text").trim()
+                if (text.isNotBlank()) {
+                    audioTranscriptCache[audioPath] = text
+                    text
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
     }
 
     private inline fun executeAndParse(

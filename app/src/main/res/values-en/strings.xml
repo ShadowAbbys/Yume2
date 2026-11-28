@@ -703,4 +703,67 @@
     <string name="macro_max_reply_turns_label">Max AI reply turns</string>
     <string name="macro_reply_placeholder">Type a reply…</string>
     <string name="macro_reply_action_label">Reply</string>
+
+    <!-- Chat Voice Messages -->
+    <string name="voice_message_label">Voice message</string>
+    <string name="voice_record_desc">Record voice message</string>
+    <string name="voice_cancel_recording">Cancel recording</string>
+    <string name="voice_stop_preview">Stop to preview</string>
+    <string name="voice_send_desc">Send voice message</string>
+    <string name="voice_play_desc">Play voice message</string>
+    <string name="voice_pause_desc">Pause voice message</string>
+    <string name="voice_recording_label">Recording</string>
+    <string name="voice_too_short">Record a bit longer to send a voice message.</string>
+    <string name="voice_mic_permission_needed">Microphone permission is needed to record voice messages.</string>
+    <string name="voice_file_missing">Audio unavailable on this device</string>
+    <string name="voice_preview_label">Voice note ready</string>
+    <string name="voice_speed_desc">Playback speed</string>
+    <string name="voice_discard_preview">Discard voice message</string>
+
+    <!-- Easter Egg & Developer Options -->
+    <string name="easter_egg_just_ai_format">Just %1$s</string>
+    <string name="easter_egg_ok_label">OK</string>
+    <string name="profile_developer_title">Developer access</string>
+    <string name="profile_developer_locked_subtitle">Sign in as a developer to unlock Developer options in Settings</string>
+    <string name="profile_developer_unlocked_subtitle">Developer options is enabled in Settings</string>
+    <string name="profile_developer_unlock_cta">Access</string>
+    <string name="profile_developer_active_badge">DEVELOPER</string>
+    <string name="profile_developer_disable_cta">Disable</string>
+    <string name="profile_developer_password_title">Developer Access</string>
+    <string name="profile_developer_password_subtitle">Enter the developer password to enable Developer options in Settings.</string>
+    <string name="profile_developer_unlocked_toast">Developer mode enabled. Check Developer options in Settings.</string>
+    <string name="profile_developer_disabled_toast">Developer mode disabled.</string>
+    <string name="developer_options_title">Developer options</string>
+    <string name="developer_options_settings_subtitle">Manually trigger Easter eggs and developer testing tools</string>
+    <string name="developer_options_sheet_subtitle">Internal tools and manual Easter egg testing</string>
+    <string name="developer_badge_short">DEV</string>
+    <string name="developer_easter_eggs_section_title">Easter eggs</string>
+    <string name="developer_easter_egg_just_ai_desc">Opening the app has a 1 in 20 chance to show a \"Just {your most used AI}\" message.</string>
+    <string name="developer_easter_egg_detected_ai">Detected most used AI: %1$s</string>
+    <string name="developer_easter_egg_detected_count">Based on %1$d recorded messages</string>
+    <string name="developer_easter_egg_detected_fallback">Based on your active/default character</string>
+    <string name="developer_trigger_just_ai_cta">Trigger \"Just %1$s\"</string>
+    <string name="developer_force_just_ai_launch_title">Force on app open</string>
+    <string name="developer_force_just_ai_launch_desc">Always show this Easter egg on launch (100% instead of 1 in 20)</string>
+    <string name="developer_disable_mode_cta">Disable developer mode</string>
+    <string name="ai_console_nsfw_filter_label">AI Console NSFW Filter</string>
+    <string name="ai_console_nsfw_filter_sub">Allows adult or biological content in roleplay (affects 400% affection prompts)</string>
+    <string name="stats_milestone_400_title" formatted="false">400% Affection · Family</string>
+    <string name="stats_milestone_400_desc" formatted="false">You reached 400% with %1$s! They asked to start a family and have/adopt a child together.</string>
+    <string name="stats_milestone_500_title" formatted="false">500% Affection · Absolute Devotion</string>
+    <string name="stats_milestone_500_desc" formatted="false">You reached 500% with %1$s! They have become emotionally dependent on your affection and presence.</string>
+    <string name="stats_milestone_secret_title">🔒 Secret Milestone</string>
+    <string name="stats_milestone_secret_desc">This milestone and its effects remain secret until you reach the required affection and progress.</string>
+    <string name="auth_gate_title">Welcome to YumeChat</string>
+    <string name="auth_gate_subtitle">To access your characters, roleplays, and YumeFeed, sign in or access as a developer.</string>
+    <string name="auth_gate_google_cta">Continue with Google</string>
+    <string name="auth_gate_signing_in">Signing in…</string>
+    <string name="auth_gate_or_divider">or access with credentials</string>
+    <string name="auth_gate_developer_cta">Access as Developer</string>
+    <string name="auth_gate_developer_hint">Only developer password required</string>
+    <string name="auth_gate_developer_dialog_title">Developer Access</string>
+    <string name="auth_gate_developer_dialog_sub">Enter the developer password to access the app in developer mode.</string>
+    <string name="username_cooldown_error">Username can only be changed once every 15 days. %1$d days remaining.</string>
+    <string name="username_cooldown_hint">You can change your @username again in %1$d days.</string>
+    <string name="username_cooldown_dev_override">Developer Access active: unlimited @username changes.</string>
 </resources>
