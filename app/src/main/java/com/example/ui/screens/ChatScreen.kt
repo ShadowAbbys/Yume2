@@ -801,16 +801,37 @@ fun ChatScreen(
                 if (activeStatsSnapshot != null &&
                     (activeStatsSnapshot.hasReachedEternalDevotion || activeStatsSnapshot.hasSurpassed100)
                 ) {
-                    val is200 = activeStatsSnapshot.hasReachedEternalDevotion
-                    val bannerColor = if (is200) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                    } else {
-                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                    val isHighMilestone = activeStatsSnapshot.hasReachedEternalDevotion
+                    val bannerText = when {
+                        activeStatsSnapshot.hasReached500 -> stringResource(R.string.chat_milestone_500_banner, aiDisplayName)
+                        activeStatsSnapshot.hasReached400 -> stringResource(R.string.chat_milestone_400_banner, aiDisplayName)
+                        activeStatsSnapshot.hasReached300 -> stringResource(R.string.chat_milestone_300_banner, aiDisplayName)
+                        isHighMilestone -> stringResource(R.string.chat_milestone_200_banner, aiDisplayName)
+                        else -> stringResource(
+                            R.string.chat_milestone_100_plus_banner,
+                            aiDisplayName,
+                            activeStatsSnapshot.relationshipProgress
+                        )
                     }
-                    val bannerTint = if (is200) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.secondary
+                    val bannerColor = when {
+                        activeStatsSnapshot.hasReached500 -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f)
+                        activeStatsSnapshot.hasReached400 -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
+                        activeStatsSnapshot.hasReached300 -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+                        isHighMilestone -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                    }
+                    val bannerTint = when {
+                        activeStatsSnapshot.hasReached500 -> MaterialTheme.colorScheme.tertiary
+                        activeStatsSnapshot.hasReached400 || isHighMilestone -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.secondary
+                    }
+                    val bannerIcon = if (isHighMilestone) Icons.Rounded.Favorite else Icons.Rounded.AutoAwesome
+                    val testTag = when {
+                        activeStatsSnapshot.hasReached500 -> "chat_milestone_500_strip"
+                        activeStatsSnapshot.hasReached400 -> "chat_milestone_400_strip"
+                        activeStatsSnapshot.hasReached300 -> "chat_milestone_300_strip"
+                        isHighMilestone -> "chat_milestone_200_strip"
+                        else -> "chat_milestone_100_plus_strip"
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -822,24 +843,16 @@ fun ChatScreen(
                             .background(bannerColor)
                             .clickable { showStatsSheet = true }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
-                            .testTag(if (is200) "chat_milestone_200_strip" else "chat_milestone_100_plus_strip")
+                            .testTag(testTag)
                     ) {
                         Icon(
-                            imageVector = if (is200) Icons.Rounded.Favorite else Icons.Rounded.AutoAwesome,
+                            imageVector = bannerIcon,
                             contentDescription = null,
                             tint = bannerTint,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = if (is200) {
-                                stringResource(R.string.chat_milestone_200_banner, aiDisplayName)
-                            } else {
-                                stringResource(
-                                    R.string.chat_milestone_100_plus_banner,
-                                    aiDisplayName,
-                                    activeStatsSnapshot.relationshipProgress
-                                )
-                            },
+                            text = bannerText,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -1543,24 +1556,45 @@ fun ChatScreen(
     if (showClearChatConfirm) {
         AlertDialog(
             onDismissRequest = { showClearChatConfirm = false },
+            modifier = Modifier.testTag("clear_chat_confirm_dialog"),
+            icon = {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CleaningServices,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            },
             title = { Text(stringResource(R.string.clear_chat_confirm_title)) },
             text = { Text(stringResource(R.string.clear_chat_confirm_body)) },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         showClearChatConfirm = false
                         onClearChat()
                     },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
                     modifier = Modifier.testTag("confirm_clear_chat_button")
                 ) {
-                    Text(
-                        text = stringResource(R.string.clear_chat),
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    Text(text = stringResource(R.string.clear_chat_confirm_cta))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearChatConfirm = false }) {
+                TextButton(
+                    onClick = { showClearChatConfirm = false },
+                    modifier = Modifier.testTag("cancel_clear_chat_button")
+                ) {
                     Text(stringResource(R.string.cancel))
                 }
             }

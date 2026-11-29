@@ -97,6 +97,7 @@ import com.example.data.local.UserProfileModel
 import com.example.data.preferences.ApiConfig
 import com.example.data.remote.FirestoreSyncManager
 import com.example.data.repository.ForumRepository
+import com.example.ui.components.DeveloperVerifiedBadge
 import com.example.ui.components.ForumForwardAiSheet
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.resolveComposeImageModel
@@ -255,6 +256,14 @@ fun ForumPostCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val isAuthorDeveloper = (isOwner && currentConfig.isDeveloperMode) ||
+                                (authorProfile?.isDeveloper == true)
+                            if (isAuthorDeveloper) {
+                                DeveloperVerifiedBadge(
+                                    displayName = resolvedAuthorName,
+                                    iconSize = 16.dp
+                                )
+                            }
                             if (resolvedAuthorUsername.isNotBlank()) {
                                 Text(
                                     text = "@$resolvedAuthorUsername",
@@ -1280,6 +1289,14 @@ fun ForumCommentItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val isCommentDeveloper = (isCommentOwner && currentConfig.isDeveloperMode) ||
+                        (authorProfile?.isDeveloper == true)
+                    if (isCommentDeveloper) {
+                        DeveloperVerifiedBadge(
+                            displayName = resolvedName,
+                            iconSize = 15.dp
+                        )
+                    }
                     if (resolvedUsername.isNotBlank()) {
                         Text(
                             text = "@$resolvedUsername",

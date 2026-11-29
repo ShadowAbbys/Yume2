@@ -25,6 +25,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -35,10 +38,14 @@ import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.PeopleOutline
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QuestionAnswer
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,11 +69,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +85,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.data.local.AvatarStorage
 import com.example.data.local.ForumPost
+import com.example.data.local.ProfileSearchMatcher
 import com.example.data.local.SocialNotification
 import com.example.data.local.SocialNotificationType
 import com.example.data.local.UserProfileModel
@@ -82,6 +93,7 @@ import com.example.data.preferences.ApiConfig
 import com.example.data.remote.FirestoreSyncManager
 import com.example.data.repository.ForumRepository
 import com.example.ui.components.ForumNotificationsSheet
+import com.example.ui.components.ForumProfileSearchRow
 import com.example.ui.components.ForumQuickSearchSheet
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.resolveComposeImageModel
@@ -100,6 +112,12 @@ private enum class ForumFeedTab(val label: String, val testTag: String) {
     MEDIA("Multimedia", "forum_tab_media")
 }
 
+private enum class InlineSearchScope(val label: String, val testTag: String) {
+    ALL("Todo", "forum_search_scope_all"),
+    PROFILES("Perfiles", "forum_search_scope_profiles"),
+    POSTS("Publicaciones", "forum_search_scope_posts")
+}
+
 @Composable
 fun ForumScreen(
     currentConfig: ApiConfig = ApiConfig(),
@@ -113,6 +131,7 @@ fun ForumScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     val extended = NexoThemeTokens.colors
     val forumRepository = remember { ForumRepository(context) }
@@ -130,8 +149,12 @@ fun ForumScreen(
 
     var posts by remember { mutableStateOf<List<ForumPost>>(emptyList()) }
     var authorProfiles by remember { mutableStateOf<Map<String, UserProfileModel>>(emptyMap()) }
+    var directoryProfiles by remember { mutableStateOf<List<UserProfileModel>>(emptyList()) }
+    var isLoadingDirectory by remember { mutableStateOf(false) }
     var followingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTab by remember { mutableStateOf(ForumFeedTab.FOR_YOU) }
+    var inlineSearchQuery by remember { mutableStateOf("") }
+    var inlineSearchScope by remember { mutableStateOf(InlineSearchScope.ALL) }
     var showQuickSearchSheet by remember { mutableStateOf(false) }
     var showNotificationsSheet by remember { mutableStateOf(false) }
     val recentSearches = remember { mutableStateListOf<String>() }
@@ -149,10 +172,27 @@ fun ForumScreen(
     LaunchedEffect(currentUserId) {
         if (currentUserId.isBlank()) {
             posts = emptyList()
+            directoryProfiles = emptyList()
         } else {
             forumRepository.observePosts().collectLatest { list ->
                 posts = list
             }
+        }
+    }
+
+    LaunchedEffect(currentUserId) {
+        if (currentUserId.isNotBlank()) {
+            isLoadingDirectory = true
+            directoryProfiles = FirestoreSyncManager.fetchAllSearchableProfiles(context)
+            isLoadingDirectory = false
+        }
+    }
+
+    LaunchedEffect(inlineSearchQuery, currentUserId) {
+        if (inlineSearchQuery.isNotBlank() && currentUserId.isNotBlank() && directoryProfiles.isEmpty() && !isLoadingDirectory) {
+            isLoadingDirectory = true
+            directoryProfiles = FirestoreSyncManager.fetchAllSearchableProfiles(context)
+            isLoadingDirectory = false
         }
     }
 
@@ -171,6 +211,67 @@ fun ForumScreen(
         if (uids.isNotEmpty()) {
             val fetched = FirestoreSyncManager.fetchProfilesByIds(context, uids)
             authorProfiles = fetched.associateBy { it.userId }
+        }
+    }
+
+    val mergedKnownProfiles = remember(
+        directoryProfiles,
+        authorProfiles,
+        posts,
+        currentUserId,
+        currentConfig.userName,
+        currentConfig.userUsername,
+        currentConfig.userAvatarPath,
+        currentConfig.isDeveloperMode
+    ) {
+        ProfileSearchMatcher.mergeKnownProfiles(
+            directoryProfiles = directoryProfiles,
+            authorProfiles = authorProfiles,
+            posts = posts,
+            currentUserId = currentUserId,
+            currentUserName = currentConfig.userName,
+            currentUserUsername = currentConfig.userUsername,
+            currentUserAvatar = currentConfig.userAvatarPath,
+            isCurrentUserDeveloper = currentConfig.isDeveloperMode
+        )
+    }
+
+    val inlineMatchedProfiles = remember(mergedKnownProfiles, inlineSearchQuery) {
+        if (inlineSearchQuery.isBlank()) {
+            emptyList()
+        } else {
+            ProfileSearchMatcher.filterAndSort(
+                profiles = mergedKnownProfiles,
+                rawQuery = inlineSearchQuery,
+                limit = 30
+            )
+        }
+    }
+
+    val inlineMatchedPosts = remember(posts, inlineSearchQuery, authorProfiles, currentUserId, currentConfig) {
+        val clean = inlineSearchQuery.trim()
+        if (clean.isBlank()) {
+            emptyList()
+        } else {
+            val needle = clean.removePrefix("@")
+            posts.filter { post ->
+                val profile = authorProfiles[post.authorId]
+                val isOwner = post.authorId == currentUserId && currentUserId.isNotBlank()
+                val name = if (isOwner && currentConfig.userName.isNotBlank()) currentConfig.userName else profile?.displayName ?: post.authorName
+                val username = if (isOwner && currentConfig.userUsername.isNotBlank()) currentConfig.userUsername else profile?.effectiveHandle() ?: post.authorUsername
+                post.content.contains(clean, ignoreCase = true) ||
+                    name.contains(needle, ignoreCase = true) ||
+                    username.contains(needle, ignoreCase = true) ||
+                    (post.sharedAiMessage?.content?.contains(clean, ignoreCase = true) == true) ||
+                    (post.sharedAiMessage?.personaName?.contains(clean, ignoreCase = true) == true)
+            }
+        }
+    }
+
+    if (inlineSearchQuery.isNotBlank()) {
+        BackHandler {
+            inlineSearchQuery = ""
+            focusManager.clearFocus()
         }
     }
 
@@ -217,12 +318,12 @@ fun ForumScreen(
                     .fillMaxSize()
                     .widthIn(max = 640.dp)
             ) {
-                // Twitter-style Top Bar with Quick Search Pill & Notifications Bell
+                // Twitter-style Top Bar + Notifications Bell
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -242,7 +343,8 @@ fun ForumScreen(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.weight(1f)
                     ) {
                         Text(
                             text = "YumeFeed",
@@ -258,37 +360,17 @@ fun ForumScreen(
                         )
                     }
 
-                    // Quick Search Pill
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(0.8.dp, extended.subtleBorder.copy(alpha = 0.7f)),
+                    IconButton(
+                        onClick = { showQuickSearchSheet = true },
                         modifier = Modifier
-                            .weight(1f)
-                            .height(40.dp)
-                            .clip(CircleShape)
-                            .clickable { showQuickSearchSheet = true }
+                            .minimumInteractiveComponentSize()
                             .testTag("forum_open_search_button")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Búsqueda rápida",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Text(
-                                text = "Buscar...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Búsqueda avanzada y filtros",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
                     }
 
                     // Notifications Bell with Unread Badge
@@ -330,156 +412,470 @@ fun ForumScreen(
                     }
                 }
 
-                // Twitter-style Feed Tabs (Para ti | Destacados | Siguiendo | Con IA | Multimedia)
-                Row(
+                // Inline YumeFeed Search Bar (Profiles by displayName / @username + Posts)
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(
+                        0.8.dp,
+                        if (inlineSearchQuery.isNotBlank()) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                        } else {
+                            extended.subtleBorder.copy(alpha = 0.75f)
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.Bottom
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .height(44.dp)
                 ) {
-                    ForumFeedTab.entries.forEach { tab ->
-                        val isSelected = selectedTab == tab
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                                .clickable { selectedTab = tab }
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                                .testTag(tab.testTag)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 14.dp, end = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Buscar perfiles y publicaciones",
+                            tint = if (inlineSearchQuery.isNotBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Box(
+                            contentAlignment = Alignment.CenterStart,
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onBackground
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Box(
+                            if (inlineSearchQuery.isEmpty()) {
+                                Text(
+                                    text = "Buscar perfiles (@usuario o nombre) o temas...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = inlineSearchQuery,
+                                onValueChange = { inlineSearchQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onBackground
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        val clean = inlineSearchQuery.trim()
+                                        if (clean.isNotBlank()) {
+                                            recentSearches.remove(clean)
+                                            recentSearches.add(0, clean)
+                                            if (recentSearches.size > 8) {
+                                                recentSearches.removeAt(recentSearches.lastIndex)
+                                            }
+                                        }
+                                        focusManager.clearFocus()
+                                    }
+                                ),
                                 modifier = Modifier
-                                    .height(3.dp)
-                                    .width(if (isSelected) 36.dp else 0.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
-                                    )
+                                    .fillMaxWidth()
+                                    .testTag("forum_inline_search_input")
                             )
+                        }
+                        if (inlineSearchQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    inlineSearchQuery = ""
+                                    inlineSearchScope = InlineSearchScope.ALL
+                                    focusManager.clearFocus()
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("forum_inline_search_clear")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Limpiar búsqueda",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
                     }
                 }
-                HorizontalDivider(thickness = 0.8.dp, color = extended.subtleBorder.copy(alpha = 0.7f))
 
-                if (tabPosts.isEmpty()) {
-                    val emptySpec = remember(selectedTab, currentUserId) {
-                        when {
-                            selectedTab == ForumFeedTab.FOLLOWING && currentUserId.isBlank() -> Triple(
-                                Icons.Rounded.PeopleOutline,
-                                "Conecta tu perfil",
-                                "Inicia sesión con Google en Mi Perfil para ver las publicaciones de las personas que sigues."
-                            )
-                            selectedTab == ForumFeedTab.FOLLOWING -> Triple(
-                                Icons.Rounded.PeopleOutline,
-                                "Aún no hay publicaciones aquí",
-                                "Busca personas o sigue a otros usuarios desde Para ti para ver sus publicaciones aquí."
-                            )
-                            selectedTab == ForumFeedTab.HIGHLIGHTS -> Triple(
-                                Icons.Rounded.LocalFireDepartment,
-                                "Todavía no hay destacados",
-                                "Las publicaciones con más me gusta y respuestas aparecerán aquí automáticamente."
-                            )
-                            selectedTab == ForumFeedTab.AI_QUOTES -> Triple(
-                                Icons.Rounded.AutoAwesome,
-                                "Sin citas de IA aún",
-                                "Usa \"Compartir IA\" al publicar para reenviar mensajes de tus chats con IA."
-                            )
-                            selectedTab == ForumFeedTab.MEDIA -> Triple(
-                                Icons.Rounded.Image,
-                                "No hay imágenes aún",
-                                "Las publicaciones que incluyan fotos aparecerán en esta pestaña."
-                            )
-                            else -> Triple(
-                                Icons.Rounded.QuestionAnswer,
-                                "No hay publicaciones aún",
-                                "Sé el primero en compartir algo con la comunidad."
+                if (inlineSearchQuery.isNotBlank()) {
+                    // Scope Filter Chips while searching
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        InlineSearchScope.entries.forEach { scopeItem ->
+                            val isSelected = inlineSearchScope == scopeItem
+                            val labelWithCount = when (scopeItem) {
+                                InlineSearchScope.ALL -> scopeItem.label
+                                InlineSearchScope.PROFILES -> "${scopeItem.label} (${inlineMatchedProfiles.size})"
+                                InlineSearchScope.POSTS -> "${scopeItem.label} (${inlineMatchedPosts.size})"
+                            }
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { inlineSearchScope = scopeItem },
+                                label = { Text(labelWithCount, maxLines = 1) },
+                                leadingIcon = if (scopeItem == InlineSearchScope.PROFILES) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Person,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                } else null,
+                                modifier = Modifier.testTag(scopeItem.testTag)
                             )
                         }
                     }
-                    ForumTabEmptyState(
-                        icon = emptySpec.first,
-                        title = emptySpec.second,
-                        subtitle = emptySpec.third,
-                        primaryActionLabel = when {
-                            selectedTab == ForumFeedTab.FOLLOWING && currentUserId.isBlank() -> "Ir a Mi Perfil"
-                            selectedTab == ForumFeedTab.FOLLOWING -> "Buscar personas"
-                            selectedTab != ForumFeedTab.FOR_YOU -> "Explorar Para ti"
-                            else -> "Crear publicación"
-                        },
-                        onPrimaryAction = {
-                            when {
-                                selectedTab == ForumFeedTab.FOLLOWING && currentUserId.isBlank() -> onOpenEditProfile()
-                                selectedTab == ForumFeedTab.FOLLOWING -> showQuickSearchSheet = true
-                                selectedTab != ForumFeedTab.FOR_YOU -> selectedTab = ForumFeedTab.FOR_YOU
-                                else -> showCreatePostDialog = true
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
+                    HorizontalDivider(thickness = 0.8.dp, color = extended.subtleBorder.copy(alpha = 0.7f))
+
+                    val showProfilesSection = inlineSearchScope != InlineSearchScope.POSTS
+                    val showPostsSection = inlineSearchScope != InlineSearchScope.PROFILES
+                    val visibleProfiles = if (showProfilesSection) inlineMatchedProfiles else emptyList()
+                    val visiblePosts = if (showPostsSection) inlineMatchedPosts else emptyList()
+
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(bottom = 88.dp)
                     ) {
-                        if (selectedTab == ForumFeedTab.FOR_YOU) {
-                            item(key = "quick_compose_prompt") {
-                                QuickTwitterComposeRow(
-                                    userAvatarPath = currentConfig.userAvatarPath,
-                                    userName = myDisplayName,
-                                    onClick = { showCreatePostDialog = true }
+                        if (showProfilesSection) {
+                            if (isLoadingDirectory && visibleProfiles.isEmpty()) {
+                                item(key = "inline_profiles_loading") {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            text = "Buscando perfiles...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            } else if (visibleProfiles.isNotEmpty()) {
+                                item(key = "inline_profiles_header") {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = "Perfiles (${visibleProfiles.size})",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                        if (inlineSearchScope == InlineSearchScope.ALL && visibleProfiles.size > 6) {
+                                            Text(
+                                                text = "Ver todos",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { inlineSearchScope = InlineSearchScope.PROFILES }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                val rowsToRender = if (inlineSearchScope == InlineSearchScope.ALL) {
+                                    visibleProfiles.take(6)
+                                } else {
+                                    visibleProfiles
+                                }
+
+                                items(rowsToRender, key = { "inline_profile_${it.userId}" }) { user ->
+                                    ForumProfileSearchRow(
+                                        user = user,
+                                        isSelf = user.userId == currentUserId && currentUserId.isNotBlank(),
+                                        isFollowing = followingIds.contains(user.userId),
+                                        onOpenProfile = {
+                                            val clean = inlineSearchQuery.trim()
+                                            if (clean.isNotBlank()) {
+                                                recentSearches.remove(clean)
+                                                recentSearches.add(0, clean)
+                                                if (recentSearches.size > 8) {
+                                                    recentSearches.removeAt(recentSearches.lastIndex)
+                                                }
+                                            }
+                                            focusManager.clearFocus()
+                                            viewedUserId = user.userId
+                                        },
+                                        onToggleFollow = {
+                                            if (currentUserId.isBlank()) {
+                                                Toast.makeText(context, "Inicia sesión en Mi Perfil para seguir usuarios.", Toast.LENGTH_SHORT).show()
+                                                onOpenEditProfile()
+                                            } else {
+                                                scope.launch {
+                                                    val res = FirestoreSyncManager.toggleFollowUser(context, user.userId)
+                                                    res.onFailure { err ->
+                                                        Toast.makeText(context, err.message ?: "Error al seguir usuario", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    )
+                                    HorizontalDivider(thickness = 0.6.dp, color = extended.subtleBorder.copy(alpha = 0.45f))
+                                }
+                            }
+                        }
+
+                        if (showPostsSection && visiblePosts.isNotEmpty()) {
+                            item(key = "inline_posts_header") {
+                                Text(
+                                    text = "Publicaciones (${visiblePosts.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
                                 )
-                                HorizontalDivider(
-                                    thickness = 0.8.dp,
-                                    color = extended.subtleBorder.copy(alpha = 0.6f)
+                            }
+                            items(visiblePosts, key = { "inline_post_${it.id}" }) { post ->
+                                ForumPostCard(
+                                    post = post,
+                                    currentUserId = currentUserId,
+                                    authorProfile = authorProfiles[post.authorId],
+                                    currentConfig = currentConfig,
+                                    showFeaturedBadge = post.likesCount * 2 + post.commentsCount >= 4,
+                                    onLikeClick = {
+                                        scope.launch {
+                                            val res = forumRepository.toggleLike(post.id)
+                                            if (res.isFailure) {
+                                                val msg = res.exceptionOrNull()?.message ?: "Error al dar me gusta"
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    onCommentClick = { selectedPostForDetail = post },
+                                    onDeletePost = {
+                                        scope.launch {
+                                            val res = forumRepository.deletePost(post.id)
+                                            if (res.isSuccess) {
+                                                Toast.makeText(context, "Publicación eliminada", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                val msg = res.exceptionOrNull()?.message ?: "No se pudo eliminar la publicación"
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    onUserClick = { authorId -> viewedUserId = authorId },
+                                    onImageClick = { img -> fullScreenImageSource = img }
                                 )
                             }
                         }
 
-                        items(tabPosts, key = { it.id }) { post ->
-                            val isHighlightCard = selectedTab == ForumFeedTab.HIGHLIGHTS ||
-                                (post.likesCount * 2 + post.commentsCount >= 4)
-                            ForumPostCard(
-                                post = post,
-                                currentUserId = currentUserId,
-                                authorProfile = authorProfiles[post.authorId],
-                                currentConfig = currentConfig,
-                                showFeaturedBadge = isHighlightCard,
-                                onLikeClick = {
-                                    scope.launch {
-                                        val res = forumRepository.toggleLike(post.id)
-                                        if (res.isFailure) {
-                                            val msg = res.exceptionOrNull()?.message ?: "Error al dar me gusta"
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                },
-                                onCommentClick = { selectedPostForDetail = post },
-                                onDeletePost = {
-                                    scope.launch {
-                                        val res = forumRepository.deletePost(post.id)
-                                        if (res.isSuccess) {
-                                            Toast.makeText(context, "Publicación eliminada", Toast.LENGTH_SHORT).show()
+                        if (visibleProfiles.isEmpty() && visiblePosts.isEmpty() && !(showProfilesSection && isLoadingDirectory)) {
+                            item(key = "inline_search_empty") {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 32.dp, vertical = 48.dp)
+                                        .testTag("forum_inline_search_empty")
+                                ) {
+                                    Icon(
+                                        imageVector = if (inlineSearchScope == InlineSearchScope.PROFILES) {
+                                            Icons.Rounded.Person
                                         } else {
-                                            val msg = res.exceptionOrNull()?.message ?: "No se pudo eliminar la publicación"
-                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                                        }
+                                            Icons.Rounded.Search
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                                        modifier = Modifier.size(40.dp)
+                                    )
+                                    Text(
+                                        text = "Sin resultados para \"${inlineSearchQuery.trim()}\"",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        text = if (currentUserId.isBlank() && inlineSearchScope != InlineSearchScope.POSTS) {
+                                            "Inicia sesión con Google en Mi Perfil para buscar perfiles de toda la comunidad."
+                                        } else {
+                                            "Escribe el nombre visible o el @usuario del perfil que buscas."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Twitter-style Feed Tabs (Para ti | Destacados | Siguiendo | Con IA | Multimedia)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        ForumFeedTab.entries.forEach { tab ->
+                            val isSelected = selectedTab == tab
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                    .clickable { selectedTab = tab }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag(tab.testTag)
+                            ) {
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onBackground
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
                                     }
-                                },
-                                onUserClick = { authorId -> viewedUserId = authorId },
-                                onImageClick = { img -> fullScreenImageSource = img }
-                            )
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .height(3.dp)
+                                        .width(if (isSelected) 36.dp else 0.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(
+                                            if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+                                        )
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 0.8.dp, color = extended.subtleBorder.copy(alpha = 0.7f))
+
+                    if (tabPosts.isEmpty()) {
+                        val emptySpec = remember(selectedTab, currentUserId) {
+                            when {
+                                selectedTab == ForumFeedTab.FOLLOWING && currentUserId.isBlank() -> Triple(
+                                    Icons.Rounded.PeopleOutline,
+                                    "Conecta tu perfil",
+                                    "Inicia sesión con Google en Mi Perfil para ver las publicaciones de las personas que sigues."
+                                )
+                                selectedTab == ForumFeedTab.FOLLOWING -> Triple(
+                                    Icons.Rounded.PeopleOutline,
+                                    "Aún no hay publicaciones aquí",
+                                    "Busca personas o sigue a otros usuarios desde Para ti para ver sus publicaciones aquí."
+                                )
+                                selectedTab == ForumFeedTab.HIGHLIGHTS -> Triple(
+                                    Icons.Rounded.LocalFireDepartment,
+                                    "Todavía no hay destacados",
+                                    "Las publicaciones con más me gusta y respuestas aparecerán aquí automáticamente."
+                                )
+                                selectedTab == ForumFeedTab.AI_QUOTES -> Triple(
+                                    Icons.Rounded.AutoAwesome,
+                                    "Sin citas de IA aún",
+                                    "Usa \"Compartir IA\" al publicar para reenviar mensajes de tus chats con IA."
+                                )
+                                selectedTab == ForumFeedTab.MEDIA -> Triple(
+                                    Icons.Rounded.Image,
+                                    "No hay imágenes aún",
+                                    "Las publicaciones que incluyan fotos aparecerán en esta pestaña."
+                                )
+                                else -> Triple(
+                                    Icons.Rounded.QuestionAnswer,
+                                    "No hay publicaciones aún",
+                                    "Sé el primero en compartir algo con la comunidad."
+                                )
+                            }
+                        }
+                        ForumTabEmptyState(
+                            icon = emptySpec.first,
+                            title = emptySpec.second,
+                            subtitle = emptySpec.third,
+                            primaryActionLabel = when {
+                                selectedTab == ForumFeedTab.FOLLOWING && currentUserId.isBlank() -> "Ir a Mi Perfil"
+                                selectedTab == ForumFeedTab.FOLLOWING -> "Buscar perfiles"
+                                selectedTab != ForumFeedTab.FOR_YOU -> "Explorar Para ti"
+                                else -> "Crear publicación"
+                            },
+                            onPrimaryAction = {
+                                when {
+                                    selectedTab == ForumFeedTab.FOLLOWING && currentUserId.isBlank() -> onOpenEditProfile()
+                                    selectedTab == ForumFeedTab.FOLLOWING -> showQuickSearchSheet = true
+                                    selectedTab != ForumFeedTab.FOR_YOU -> selectedTab = ForumFeedTab.FOR_YOU
+                                    else -> showCreatePostDialog = true
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(bottom = 88.dp)
+                        ) {
+                            if (selectedTab == ForumFeedTab.FOR_YOU) {
+                                item(key = "quick_compose_prompt") {
+                                    QuickTwitterComposeRow(
+                                        userAvatarPath = currentConfig.userAvatarPath,
+                                        userName = myDisplayName,
+                                        onClick = { showCreatePostDialog = true }
+                                    )
+                                    HorizontalDivider(
+                                        thickness = 0.8.dp,
+                                        color = extended.subtleBorder.copy(alpha = 0.6f)
+                                    )
+                                }
+                            }
+
+                            items(tabPosts, key = { it.id }) { post ->
+                                val isHighlightCard = selectedTab == ForumFeedTab.HIGHLIGHTS ||
+                                    (post.likesCount * 2 + post.commentsCount >= 4)
+                                ForumPostCard(
+                                    post = post,
+                                    currentUserId = currentUserId,
+                                    authorProfile = authorProfiles[post.authorId],
+                                    currentConfig = currentConfig,
+                                    showFeaturedBadge = isHighlightCard,
+                                    onLikeClick = {
+                                        scope.launch {
+                                            val res = forumRepository.toggleLike(post.id)
+                                            if (res.isFailure) {
+                                                val msg = res.exceptionOrNull()?.message ?: "Error al dar me gusta"
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    onCommentClick = { selectedPostForDetail = post },
+                                    onDeletePost = {
+                                        scope.launch {
+                                            val res = forumRepository.deletePost(post.id)
+                                            if (res.isSuccess) {
+                                                Toast.makeText(context, "Publicación eliminada", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                val msg = res.exceptionOrNull()?.message ?: "No se pudo eliminar la publicación"
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    onUserClick = { authorId -> viewedUserId = authorId },
+                                    onImageClick = { img -> fullScreenImageSource = img }
+                                )
+                            }
                         }
                     }
                 }

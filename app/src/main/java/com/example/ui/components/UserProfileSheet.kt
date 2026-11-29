@@ -152,11 +152,22 @@ fun UserProfileSheet(
                 .padding(bottom = 24.dp)
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Editar Perfil y Cuenta",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "Editar Perfil y Cuenta",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (currentConfig.isDeveloperMode) {
+                        DeveloperVerifiedBadge(
+                            displayName = name.ifBlank { currentConfig.userName },
+                            iconSize = 20.dp
+                        )
+                    }
+                }
                 Text(
                     text = "Personaliza tu perfil, banner e información para la IA",
                     style = MaterialTheme.typography.bodyMedium,

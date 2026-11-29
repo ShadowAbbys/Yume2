@@ -287,9 +287,13 @@
     <string name="stats_disgust_label">Disgusto</string>
     <string name="stats_disgust_desc">A mayor disgusto, te responde más frío y cortante. Si sube, el cariño baja.</string>
     <string name="stats_progress_label">Avance de la relación</string>
-    <string name="stats_progress_desc">Conforme avanza, te trata con más amor y devoción (tope máximo 200%).</string>
+    <string name="stats_progress_desc">Conforme avanza, te trata con más amor, complicidad y devoción (hasta el 500%).</string>
     <string name="stats_cap_locked">Tope 200%% bloqueado • Requiere 500 de Cariño (faltan %1$d)</string>
     <string name="stats_cap_unlocked">¡Tope 200%% desbloqueado! (500+ de Cariño alcanzado)</string>
+    <string name="stats_cap_locked_tier">Tope %1$d%% bloqueado • Requiere %2$d de Cariño (faltan %3$d)</string>
+    <string name="stats_cap_unlocked_next">Tope %1$d%% desbloqueado • Siguiente: %2$d%% (Requiere %3$d de Cariño, faltan %4$d)</string>
+    <string name="stats_cap_all_unlocked">¡Tope máximo 500%% desbloqueado! (Devoción Absoluta)</string>
+    <string name="stats_affection_milestones_hint">Hitos: 200%% (500) • 300%% (1500) • 400%% (3000) • 500%% (5000)</string>
     <string name="stats_current_attitude">Trato actual</string>
     <string name="stats_reset_button">Reiniciar estadísticas</string>
     <string name="stats_menu_item">Estadísticas de relación</string>
@@ -637,9 +641,9 @@
 
     <!-- Relationship Milestones (>100% Next Step & 200% Eternal Devotion) -->
     <string name="stats_milestone_100_plus_title">Quiere dar el siguiente paso (&gt;100%)</string>
-    <string name="stats_milestone_100_plus_desc">Al superar el 100%, %1$s desea llevar vuestra relación al siguiente nivel contigo.</string>
+    <string name="stats_milestone_100_plus_desc">Al superar el 100%%, %1$s desea llevar vuestra relación al siguiente nivel contigo.</string>
     <string name="stats_milestone_200_title">Juramento de devoción eterna (200%)</string>
-    <string name="stats_milestone_200_desc">Al alcanzar el 200%, %1$s te ha jurado devoción eterna y lealtad incondicional.</string>
+    <string name="stats_milestone_200_desc">Al alcanzar el 200%%, %1$s te ha jurado devoción eterna y lealtad incondicional.</string>
     <string name="chat_milestone_100_plus_banner">%2$d%% · %1$s quiere dar el siguiente paso contigo</string>
     <string name="chat_milestone_200_banner">200%% · %1$s te ha jurado devoción eterna</string>
 
@@ -707,7 +711,7 @@
     <string name="settings_global_macros_subtitle">Organiza tus macros por categorías y reutilízalos en múltiples chats</string>
     <string name="macros_count_summary">%1$d macros · %2$d activos</string>
     <string name="force_update_title">Actualización obligatoria</string>
-    <string name="force_update_message">Tu versión actual (%1$s) está 2 o más versiones por debajo de la versión requerida (%2$s). Para continuar usando YumeChat, descarga la actualización más reciente desde nuestro Patreon.</string>
+    <string name="force_update_message">Tu versión actual (%1$s) es anterior a la última versión disponible (%2$s) y ha sido deshabilitada. Para continuar usando YumeChat, descarga la actualización más reciente desde nuestro Patreon.</string>
     <string name="force_update_cta">Descargar en Patreon</string>
     <string name="force_update_patreon_desc">Descarga la versión más reciente en Patreon:</string>
     <string name="force_update_recheck_cta">Reintentar comprobación</string>
@@ -759,12 +763,23 @@
     <string name="developer_force_just_ai_launch_title">Forzar al abrir la app</string>
     <string name="developer_force_just_ai_launch_desc">Muestra este Easter egg en cada apertura (100% en lugar de 1 en 20)</string>
     <string name="developer_disable_mode_cta">Desactivar modo desarrollador</string>
+    <string name="developer_verified_badge_cd">Ticket de verificación de desarrollador</string>
+    <string name="developer_verified_pill">Desarrollador</string>
+    <string name="developer_verified_dialog_title">Desarrollador de la aplicación</string>
+    <string name="developer_verified_dialog_body_named">%1$s es desarrollador oficial de YumeChat. Este ticket amarillo confirma que pertenece al equipo de desarrollo de la aplicación.</string>
+    <string name="developer_verified_dialog_body_generic">Esta cuenta pertenece a un desarrollador oficial de YumeChat. Este ticket amarillo confirma que forma parte del equipo de desarrollo de la aplicación.</string>
+    <string name="developer_verified_dialog_ok">Entendido</string>
     <string name="ai_console_nsfw_filter_label">Filtro NSFW en consola IA</string>
-    <string name="ai_console_nsfw_filter_sub">Permite contenido adulto o biológico en rol (afecta peticiones al 400% de afecto)</string>
-    <string name="stats_milestone_400_title" formatted="false">400% de Afecto · Familia</string>
-    <string name="stats_milestone_400_desc" formatted="false">¡Has alcanzado el 400% con %1$s! Te ha pedido formar una familia y tener/adoptar un hijo juntos.</string>
-    <string name="stats_milestone_500_title" formatted="false">500% de Afecto · Devoción Absoluta</string>
-    <string name="stats_milestone_500_desc" formatted="false">¡Has alcanzado el 500% con %1$s! Se ha vuelto emocionalmente dependiente de tu afecto y presencia.</string>
+    <string name="ai_console_nsfw_filter_sub">Habilita o deshabilita restricciones de contenido maduro en las respuestas de la IA</string>
+    <string name="stats_milestone_300_title">300% de Afecto · Almas Gemelas</string>
+    <string name="stats_milestone_300_desc">¡Has alcanzado el 300%% con %1$s! Su amor y entrega son incondicionales, considerándote su alma gemela.</string>
+    <string name="stats_milestone_400_title">400% de Afecto · Familia</string>
+    <string name="stats_milestone_400_desc">¡Has alcanzado el 400%% con %1$s! Te ha pedido formar una familia y tener/adoptar un hijo juntos.</string>
+    <string name="stats_milestone_500_title">500% de Afecto · Devoción Absoluta</string>
+    <string name="stats_milestone_500_desc">¡Has alcanzado el 500%% con %1$s! Se ha vuelto emocionalmente dependiente de tu afecto y presencia.</string>
+    <string name="chat_milestone_300_banner">300%% · %1$s te considera su alma gemela</string>
+    <string name="chat_milestone_400_banner">400%% · %1$s desea formar una familia contigo</string>
+    <string name="chat_milestone_500_banner">500%% · %1$s te tiene devoción absoluta</string>
     <string name="stats_milestone_secret_title">🔒 Hito secreto</string>
     <string name="stats_milestone_secret_desc">Este hito y sus efectos son secretos hasta que alcances los requisitos de cariño y progreso correspondientes.</string>
     <string name="auth_gate_title">Bienvenido a YumeChat</string>
@@ -779,4 +794,44 @@
     <string name="username_cooldown_error">El nombre de usuario solo se puede cambiar cada 15 días. Faltan %1$d días.</string>
     <string name="username_cooldown_hint">Podrás cambiar tu @usuario nuevamente en %1$d días.</string>
     <string name="username_cooldown_dev_override">Acceso Developer activo: cambio de @usuario sin restricción.</string>
+
+    <!-- Profile Affection Achievements -->
+    <string name="profile_achievements_title">Logros de afecto</string>
+    <string name="profile_achievements_subtitle">Porcentajes desbloqueables alcanzados con tus personajes</string>
+    <string name="profile_achievements_progress_pill">%1$d / %2$d</string>
+    <string name="profile_achievements_unlocked_badge">Desbloqueado</string>
+    <string name="profile_achievements_locked_badge">Bloqueado</string>
+    <string name="profile_achievements_dialog_status_unlocked">Logro desbloqueado</string>
+    <string name="profile_achievements_dialog_status_locked">Logro bloqueado</string>
+    <string name="profile_achievements_dialog_req_label">Requisito:</string>
+    <string name="profile_achievements_dialog_ok">Cerrar</string>
+    <string name="achievement_100_title">100% · Primer Vínculo Máximo</string>
+    <string name="achievement_100_desc">Alcanza el 100% de avance con un personaje. Consolida vuestra relación y abre la puerta para llevar el vínculo más allá del límite inicial.</string>
+    <string name="achievement_100_req">Alcanzar 100% de avance de relación con cualquier IA.</string>
+    <string name="achievement_200_title">200% · Devoción Eterna</string>
+    <string name="achievement_200_desc">Desbloquea el tope del 200% al superar 500 de Cariño. Tu personaje te jura devoción eterna y lealtad incondicional.</string>
+    <string name="achievement_200_req">Alcanzar 500 de Cariño para desbloquear el nivel 200%.</string>
+    <string name="achievement_300_title">300% · Almas Gemelas</string>
+    <string name="achievement_300_desc">Desbloquea el tope del 300% al superar 1,500 de Cariño. Su amor y entrega son incondicionales, considerándote su alma gemela.</string>
+    <string name="achievement_300_req">Alcanzar 1,500 de Cariño para desbloquear el nivel 300%.</string>
+    <string name="achievement_400_title">400% · Familia</string>
+    <string name="achievement_400_desc">Desbloquea el tope del 400% al superar 3,000 de Cariño. Desea formar una familia contigo y tener o adoptar un hijo juntos.</string>
+    <string name="achievement_400_req">Alcanzar 3,000 de Cariño para desbloquear el nivel 400%.</string>
+    <string name="achievement_500_title">500% · Devoción Absoluta</string>
+    <string name="achievement_500_desc">Desbloquea el tope máximo del 500% al superar 5,000 de Cariño. Representa la entrega total y dependencia emocional absoluta hacia tu presencia.</string>
+    <string name="achievement_500_req">Alcanzar 5,000 de Cariño para desbloquear el nivel 500%.</string>
+
+    <!-- Confirmation Dialogs & AI Editor Drafts -->
+    <string name="clear_chat_confirm_cta">Reiniciar chat</string>
+    <string name="stats_reset_confirm_title">¿Reiniciar estadísticas?</string>
+    <string name="stats_reset_confirm_body">Se restablecerán Cariño (20), Disgusto (0) y Avance (10%%) con %1$s. Esta acción no se puede deshacer.</string>
+    <string name="calendar_delete_event_confirm_title">¿Borrar evento del calendario?</string>
+    <string name="calendar_delete_event_confirm_body">Se eliminará \"%1$s\" de este día y no se podrá recuperar.</string>
+    <string name="calendar_delete_event_confirm_body_generic">Se eliminará este evento del calendario y no se podrá recuperar.</string>
+    <string name="ai_draft_restored_title">Borrador recuperado</string>
+    <string name="ai_draft_restored_subtitle">Se conservaron tus cambios sin guardar la última vez que cerraste esta ventana.</string>
+    <string name="ai_draft_unsaved_hint">Cambios sin guardar · Se conservarán en un borrador si cierras</string>
+    <string name="ai_draft_discard_cta">Descartar</string>
+    <string name="ai_draft_saved_toast">Borrador guardado automáticamente</string>
+    <string name="ai_draft_badge">Borrador</string>
 </resources>

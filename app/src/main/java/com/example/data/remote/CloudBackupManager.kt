@@ -572,6 +572,14 @@ object CloudBackupManager {
             put("appLanguage", config.appLanguage.name)
             put("deletedBuiltInPersonaIds", config.deletedBuiltInPersonaIds.take(50))
             put("customMacroCategories", config.customMacroCategories.take(100))
+            put(
+                "unlockedAchievements",
+                com.example.data.local.ProfileAchievements.normalizeIds(config.unlockedAchievements)
+            )
+            put(
+                "deliveredMilestonePromptKeys",
+                config.deliveredMilestonePromptKeys.toList()
+            )
             put("updatedAt", updatedStamp)
             put("cloudUpdatedAt", FieldValue.serverTimestamp())
         }
@@ -584,6 +592,12 @@ object CloudBackupManager {
             val snapshot = transaction.get(profileRef)
             val followers = (snapshot.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
             val following = (snapshot.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+            val remoteAchievements = (snapshot.get("unlockedAchievements") as? List<*>)
+                ?.mapNotNull { it as? String }
+                ?: emptyList()
+            val mergedAchievements = com.example.data.local.ProfileAchievements.normalizeIds(
+                remoteAchievements + config.unlockedAchievements
+            )
 
             val publicProfileMap = mapOf(
                 "userId" to uid,
@@ -597,6 +611,8 @@ object CloudBackupManager {
                 "followingList" to following,
                 "followersCount" to followers.size,
                 "followingCount" to following.size,
+                "isDeveloper" to config.isDeveloperMode,
+                "unlockedAchievements" to mergedAchievements,
                 "updatedAt" to System.currentTimeMillis()
             )
             transaction.set(profileRef, publicProfileMap, SetOptions.merge())
@@ -693,6 +709,27 @@ object CloudBackupManager {
                     } else {
                         (cloudCategories + localBefore.customMacroCategories).distinctBy { it.lowercase() }
                     }
+                    val cloudAchievements = com.example.data.local.ProfileAchievements.normalizeIds(
+                        (configSnap.get("unlockedAchievements") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                    )
+                    val mergedAchievements = if (isAccountSwitch) {
+                        cloudAchievements
+                    } else {
+                        com.example.data.local.ProfileAchievements.normalizeIds(
+                            cloudAchievements + localBefore.unlockedAchievements
+                        )
+                    }
+                    val cloudDeliveredMilestones = (configSnap.get("deliveredMilestonePromptKeys") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotBlank() }
+                        ?.toSet()
+                        ?: emptySet()
+                    val mergedDeliveredMilestones = if (isAccountSwitch) {
+                        cloudDeliveredMilestones
+                    } else {
+                        cloudDeliveredMilestones + localBefore.deliveredMilestonePromptKeys
+                    }
 
                     if (cloudWins) {
                         val photoSource = configSnap.getString("photoUrl").orEmpty()
@@ -788,6 +825,8 @@ object CloudBackupManager {
                             appLanguage = cloudLang,
                             deletedBuiltInPersonaIds = restoredDeletedBuiltIns,
                             customMacroCategories = mergedCategories,
+                            unlockedAchievements = mergedAchievements,
+                            deliveredMilestonePromptKeys = mergedDeliveredMilestones,
                             updatedAt = cloudUpdatedAt
                         )
                     } else {
@@ -827,6 +866,8 @@ object CloudBackupManager {
                             appLanguage = null,
                             deletedBuiltInPersonaIds = restoredDeletedBuiltIns,
                             customMacroCategories = mergedCategories,
+                            unlockedAchievements = mergedAchievements,
+                            deliveredMilestonePromptKeys = mergedDeliveredMilestones,
                             updatedAt = 0L
                         )
                     }
@@ -882,6 +923,11 @@ object CloudBackupManager {
                         appLanguage = null,
                         deletedBuiltInPersonaIds = null,
                         customMacroCategories = null,
+                        unlockedAchievements = com.example.data.local.ProfileAchievements.normalizeIds(
+                            (publicProfileSnap.get("unlockedAchievements") as? List<*>)
+                                ?.mapNotNull { it as? String }
+                                ?: emptyList()
+                        ),
                         updatedAt = 0L
                     )
                 }

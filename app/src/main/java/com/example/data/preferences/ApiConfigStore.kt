@@ -167,6 +167,8 @@ data class ApiConfig(
     val isDeveloperMode: Boolean = false,
     val forceJustAiOnLaunch: Boolean = false,
     val lastUsernameChangedAt: Long = 0L,
+    val unlockedAchievements: List<String> = emptyList(),
+    val deliveredMilestonePromptKeys: Set<String> = emptySet(),
     val clientUpdatedAt: Long = 0L
 ) {
     val hasApiKey: Boolean
@@ -238,8 +240,16 @@ class ApiConfigStore(private val context: Context) {
         val IS_DEVELOPER_MODE = booleanPreferencesKey("is_developer_mode")
         val FORCE_JUST_AI_ON_LAUNCH = booleanPreferencesKey("force_just_ai_on_launch")
         val LAST_USERNAME_CHANGED_AT = longPreferencesKey("last_username_changed_at")
+        val UNLOCKED_ACHIEVEMENTS = stringPreferencesKey("unlocked_achievements")
+        val DELIVERED_MILESTONE_PROMPT_KEYS = stringPreferencesKey("delivered_milestone_prompt_keys")
         val CONFIG_CLIENT_UPDATED_AT = longPreferencesKey("config_client_updated_at")
+        val AI_EDITOR_DRAFTS_JSON = stringPreferencesKey("ai_editor_drafts_json")
     }
+
+    val aiEditorDraftsFlow: Flow<Map<String, com.example.data.local.AiProfileDraft>> =
+        context.dataStore.data.map { prefs ->
+            com.example.data.local.AiProfileDraft.decodeMapFromJson(prefs[Keys.AI_EDITOR_DRAFTS_JSON])
+        }
 
     val configFlow: Flow<ApiConfig> = context.dataStore.data.map { prefs ->
         val provider = runCatching {
@@ -336,6 +346,13 @@ class ApiConfigStore(private val context: Context) {
             isDeveloperMode = prefs[Keys.IS_DEVELOPER_MODE] ?: false,
             forceJustAiOnLaunch = prefs[Keys.FORCE_JUST_AI_ON_LAUNCH] ?: false,
             lastUsernameChangedAt = prefs[Keys.LAST_USERNAME_CHANGED_AT] ?: 0L,
+            unlockedAchievements = com.example.data.local.ProfileAchievements.normalizeIds(
+                decodeStringList(prefs[Keys.UNLOCKED_ACHIEVEMENTS])
+            ),
+            deliveredMilestonePromptKeys = decodeStringList(prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS])
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet(),
             clientUpdatedAt = prefs[Keys.CONFIG_CLIENT_UPDATED_AT] ?: 0L
         )
     }
@@ -758,6 +775,98 @@ class ApiConfigStore(private val context: Context) {
         }
     }
 
+    suspend fun unlockAchievements(achievementIds: Collection<String>): List<String> {
+        val incoming = com.example.data.local.ProfileAchievements.normalizeIds(achievementIds)
+        if (incoming.isEmpty()) return emptyList()
+        var mergedResult: List<String> = emptyList()
+        var changed = false
+        context.dataStore.edit { prefs ->
+            val current = com.example.data.local.ProfileAchievements.normalizeIds(
+                decodeStringList(prefs[Keys.UNLOCKED_ACHIEVEMENTS])
+            )
+            val merged = com.example.data.local.ProfileAchievements.normalizeIds(current + incoming)
+            mergedResult = merged
+            if (merged != current) {
+                prefs[Keys.UNLOCKED_ACHIEVEMENTS] = encodeStringList(merged)
+                prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+                changed = true
+            }
+        }
+        return if (changed) mergedResult else emptyList()
+    }
+
+    suspend fun markMilestonePromptDelivered(personaId: String, milestonePercent: Int) {
+        val cleanId = personaId.trim()
+        if (cleanId.isBlank()) return
+        val key = com.example.data.local.RelationshipStatsLogic.milestonePromptKey(cleanId, milestonePercent)
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS])
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            if (current.add(key)) {
+                prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS] = encodeStringList(current.toList())
+                prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    suspend fun clearMilestonePromptsForPersona(personaId: String) {
+        val cleanId = personaId.trim()
+        if (cleanId.isBlank()) return
+        val prefix = "$cleanId:"
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS])
+            val filtered = current.filterNot { it.startsWith(prefix) }
+            if (filtered.size != current.size) {
+                prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS] = encodeStringList(filtered)
+                prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    suspend fun syncMilestonePromptsWithProgress(personaId: String, progress: Int) {
+        val cleanId = personaId.trim()
+        if (cleanId.isBlank()) return
+        val key300 = com.example.data.local.RelationshipStatsLogic.milestonePromptKey(cleanId, 300)
+        val key400 = com.example.data.local.RelationshipStatsLogic.milestonePromptKey(cleanId, 400)
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS]).toMutableSet()
+            var changed = false
+            if (progress < 300 && current.remove(key300)) changed = true
+            if (progress < 400 && current.remove(key400)) changed = true
+            if (changed) {
+                prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS] = encodeStringList(current.toList())
+                prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    suspend fun saveAiEditorDraft(draft: com.example.data.local.AiProfileDraft) {
+        context.dataStore.edit { prefs ->
+            val current = com.example.data.local.AiProfileDraft.decodeMapFromJson(
+                prefs[Keys.AI_EDITOR_DRAFTS_JSON]
+            ).toMutableMap()
+            current[draft.draftKey] = draft
+            prefs[Keys.AI_EDITOR_DRAFTS_JSON] = com.example.data.local.AiProfileDraft.encodeMapToJson(current)
+        }
+    }
+
+    suspend fun clearAiEditorDraft(draftKey: String) {
+        context.dataStore.edit { prefs ->
+            val current = com.example.data.local.AiProfileDraft.decodeMapFromJson(
+                prefs[Keys.AI_EDITOR_DRAFTS_JSON]
+            ).toMutableMap()
+            if (current.remove(draftKey) != null) {
+                if (current.isEmpty()) {
+                    prefs.remove(Keys.AI_EDITOR_DRAFTS_JSON)
+                } else {
+                    prefs[Keys.AI_EDITOR_DRAFTS_JSON] = com.example.data.local.AiProfileDraft.encodeMapToJson(current)
+                }
+            }
+        }
+    }
+
     suspend fun applyCloudConfig(
         userName: String?,
         userUsername: String?,
@@ -794,6 +903,8 @@ class ApiConfigStore(private val context: Context) {
         appLanguage: AppLanguage?,
         deletedBuiltInPersonaIds: Set<String>?,
         customMacroCategories: List<String>?,
+        unlockedAchievements: List<String>? = null,
+        deliveredMilestonePromptKeys: Set<String>? = null,
         updatedAt: Long
     ) {
         var languageToApply: AppLanguage? = null
@@ -866,6 +977,21 @@ class ApiConfigStore(private val context: Context) {
             }
             if (customMacroCategories != null) {
                 prefs[Keys.CUSTOM_MACRO_CATEGORIES] = encodeStringList(customMacroCategories)
+            }
+            if (unlockedAchievements != null) {
+                val existingLocal = decodeStringList(prefs[Keys.UNLOCKED_ACHIEVEMENTS])
+                val merged = com.example.data.local.ProfileAchievements.normalizeIds(
+                    existingLocal + unlockedAchievements
+                )
+                prefs[Keys.UNLOCKED_ACHIEVEMENTS] = encodeStringList(merged)
+            }
+            if (deliveredMilestonePromptKeys != null) {
+                val existingLocal = decodeStringList(prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS])
+                val merged = (existingLocal + deliveredMilestonePromptKeys)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS] = encodeStringList(merged)
             }
             if (updatedAt > 0L) {
                 prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = updatedAt

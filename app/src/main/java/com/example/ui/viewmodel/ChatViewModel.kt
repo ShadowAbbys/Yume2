@@ -136,7 +136,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         remoteConfigService = remoteConfigService
     )
 
-    private val _firebaseUid = MutableStateFlow(Firebase.auth.currentUser?.uid)
+    private val _firebaseUid = MutableStateFlow(
+        runCatching { Firebase.auth.currentUser?.uid }.getOrNull()
+    )
     val firebaseUid: StateFlow<String?> = _firebaseUid.asStateFlow()
 
     private val _cloudSyncState = MutableStateFlow<CloudSyncState>(CloudSyncState.Idle)
@@ -257,6 +259,28 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             repository.allMacrosFlow.collect { macros ->
                 val enabledCount = macros.count { it.isEnabled }
                 MacroMonitorService.syncMonitorState(getApplication(), enabledCount)
+            }
+        }
+        viewModelScope.launch {
+            repository.aiProfilesFlow.collect { profiles ->
+                val earnedIds = com.example.data.local.ProfileAchievements.evaluateEarnedIds(profiles)
+                if (earnedIds.isNotEmpty()) {
+                    val unlockedNow = configStore.unlockAchievements(earnedIds)
+                    if (unlockedNow.isNotEmpty() && Firebase.auth.currentUser != null) {
+                        val cfg = repository.apiConfigFlow.first()
+                        FirestoreSyncManager.syncAchievements(
+                            context = getApplication(),
+                            unlockedAchievements = unlockedNow,
+                            fallbackDisplayName = cfg.userName,
+                            isDeveloper = cfg.isDeveloperMode
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            configStore.aiEditorDraftsFlow.collect { savedDrafts ->
+                _aiEditorDrafts.value = savedDrafts
             }
         }
         startAutoCloudBackupObservers()
@@ -543,6 +567,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _editingAiProfile = MutableStateFlow<AiProfileEntity?>(null)
     val editingAiProfile: StateFlow<AiProfileEntity?> = _editingAiProfile.asStateFlow()
 
+    private val _aiEditorDrafts = MutableStateFlow<Map<String, com.example.data.local.AiProfileDraft>>(emptyMap())
+    val aiEditorDrafts: StateFlow<Map<String, com.example.data.local.AiProfileDraft>> = _aiEditorDrafts.asStateFlow()
+
     private val _isGroupEditorOpen = MutableStateFlow(false)
     val isGroupEditorOpen: StateFlow<Boolean> = _isGroupEditorOpen.asStateFlow()
 
@@ -647,7 +674,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         )
 
     init {
-        Firebase.auth.addAuthStateListener(authStateListener)
+        try {
+            Firebase.auth.addAuthStateListener(authStateListener)
+        } catch (e: Exception) {
+            // Ignore if Firebase not initialized
+        }
         viewModelScope.launch {
             var seededUid: String? = null
             val seenIds = linkedSetOf<String>()
@@ -1619,6 +1650,22 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _editingAiProfile.value = null
     }
 
+    fun saveAiEditorDraft(draft: com.example.data.local.AiProfileDraft) {
+        _aiEditorDrafts.value = _aiEditorDrafts.value + (draft.draftKey to draft)
+        viewModelScope.launch {
+            configStore.saveAiEditorDraft(draft)
+        }
+    }
+
+    fun clearAiEditorDraft(draftKey: String) {
+        if (_aiEditorDrafts.value.containsKey(draftKey)) {
+            _aiEditorDrafts.value = _aiEditorDrafts.value - draftKey
+        }
+        viewModelScope.launch {
+            configStore.clearAiEditorDraft(draftKey)
+        }
+    }
+
     suspend fun importPickedAvatar(uri: Uri): String? =
         AvatarStorage.copyPickedAvatarToInternal(getApplication(), uri)
 
@@ -1734,6 +1781,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     maxReplyTurns = draft.maxReplyTurns
                 )
             }
+            clearAiEditorDraft(com.example.data.local.AiProfileDraft.keyFor(existingId))
             _isAiEditorOpen.value = false
             _editingAiProfile.value = null
             if (existingId == null && startChatIfNew) {
@@ -1766,6 +1814,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     CloudBackupManager.deleteConversationFromCloud(getApplication(), conv)
                 }
             }
+            clearAiEditorDraft(com.example.data.local.AiProfileDraft.keyFor(profileId))
             _isAiEditorOpen.value = false
             _editingAiProfile.value = null
         }
@@ -1874,6 +1923,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun setDeveloperMode(enabled: Boolean) {
         viewModelScope.launch {
             repository.setDeveloperMode(enabled)
+            val config = repository.apiConfigFlow.first()
+            FirestoreSyncManager.syncDeveloperBadge(
+                context = getApplication(),
+                isDeveloper = enabled,
+                fallbackDisplayName = config.userName
+            )
             if (enabled) {
                 _mostUsedAiInfo.value = repository.resolveMostUsedAi()
             }
@@ -1926,7 +1981,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     username = updatedConfig.userUsername,
                     avatarPath = avatarPath,
                     bannerPath = bannerPath,
-                    aboutForAi = aboutForAi
+                    aboutForAi = aboutForAi,
+                    isDeveloper = updatedConfig.isDeveloperMode,
+                    unlockedAchievements = updatedConfig.unlockedAchievements
                 )
                 scheduleCloudBackup(delayMs = 300L)
             }
@@ -2727,7 +2784,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         avatarPath = updatedConfig.userAvatarPath
                             ?: if (!updatedConfig.hasUserProfile) currentUser.photoUrl?.toString() else null,
                         bannerPath = updatedConfig.userFullBodyPhotoPath,
-                        aboutForAi = updatedConfig.userAboutForAi
+                        aboutForAi = updatedConfig.userAboutForAi,
+                        isDeveloper = updatedConfig.isDeveloperMode,
+                        unlockedAchievements = updatedConfig.unlockedAchievements
                     )
                 }
             }
@@ -3395,7 +3454,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        Firebase.auth.removeAuthStateListener(authStateListener)
+        try {
+            Firebase.auth.removeAuthStateListener(authStateListener)
+        } catch (e: Exception) {
+            // Ignore if Firebase not initialized
+        }
         localNanoAiService.close()
         super.onCleared()
     }

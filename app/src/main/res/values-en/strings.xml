@@ -279,9 +279,13 @@
     <string name="stats_disgust_label">Disgust</string>
     <string name="stats_disgust_desc">Higher disgust means colder, shorter replies. As it rises, affection drops.</string>
     <string name="stats_progress_label">Relationship progress</string>
-    <string name="stats_progress_desc">As it grows, they treat you with deeper love and devotion (max cap 200%).</string>
+    <string name="stats_progress_desc">As it grows, they treat you with deeper love, complicity and devotion (up to 500%).</string>
     <string name="stats_cap_locked">200%% cap locked • Requires 500 Affection (%1$d left)</string>
     <string name="stats_cap_unlocked">200%% cap unlocked! (500+ Affection reached)</string>
+    <string name="stats_cap_locked_tier">%1$d%% cap locked • Requires %2$d Affection (%3$d left)</string>
+    <string name="stats_cap_unlocked_next">%1$d%% cap unlocked • Next: %2$d%% (Requires %3$d Affection, %4$d left)</string>
+    <string name="stats_cap_all_unlocked">Maximum 500%% cap unlocked! (Absolute Devotion)</string>
+    <string name="stats_affection_milestones_hint">Milestones: 200%% (500) • 300%% (1500) • 400%% (3000) • 500%% (5000)</string>
     <string name="stats_current_attitude">Current attitude</string>
     <string name="stats_reset_button">Reset stats</string>
     <string name="stats_menu_item">Relationship stats</string>
@@ -624,9 +628,9 @@
 
     <!-- Relationship Milestones (>100% Next Step & 200% Eternal Devotion) -->
     <string name="stats_milestone_100_plus_title">Wants to take the next step (&gt;100%)</string>
-    <string name="stats_milestone_100_plus_desc">Having surpassed 100%, %1$s wants to take your relationship to the next level with you.</string>
+    <string name="stats_milestone_100_plus_desc">Having surpassed 100%%, %1$s wants to take your relationship to the next level with you.</string>
     <string name="stats_milestone_200_title">Oath of eternal devotion (200%)</string>
-    <string name="stats_milestone_200_desc">Upon reaching 200%, %1$s has sworn eternal devotion and unconditional loyalty to you.</string>
+    <string name="stats_milestone_200_desc">Upon reaching 200%%, %1$s has sworn eternal devotion and unconditional loyalty to you.</string>
     <string name="chat_milestone_100_plus_banner">%2$d%% · %1$s wants to take the next step with you</string>
     <string name="chat_milestone_200_banner">200%% · %1$s swore eternal devotion to you</string>
 
@@ -694,7 +698,7 @@
     <string name="settings_global_macros_subtitle">Organize macros into categories and reuse them across multiple chats</string>
     <string name="macros_count_summary">%1$d macros · %2$d active</string>
     <string name="force_update_title">Mandatory Update</string>
-    <string name="force_update_message">Your current version (%1$s) is 2 or more versions behind the required version (%2$s). To continue using YumeChat, download the latest version on our Patreon.</string>
+    <string name="force_update_message">Your current version (%1$s) is older than the latest available version (%2$s) and has been disabled. To continue using YumeChat, download the latest version on our Patreon.</string>
     <string name="force_update_cta">Download on Patreon</string>
     <string name="force_update_patreon_desc">Download the latest version on Patreon:</string>
     <string name="force_update_recheck_cta">Retry check</string>
@@ -746,12 +750,23 @@
     <string name="developer_force_just_ai_launch_title">Force on app open</string>
     <string name="developer_force_just_ai_launch_desc">Always show this Easter egg on launch (100% instead of 1 in 20)</string>
     <string name="developer_disable_mode_cta">Disable developer mode</string>
+    <string name="developer_verified_badge_cd">Developer verification badge</string>
+    <string name="developer_verified_pill">Developer</string>
+    <string name="developer_verified_dialog_title">App Developer</string>
+    <string name="developer_verified_dialog_body_named">%1$s is an official YumeChat developer. This yellow check confirms they belong to the app\'s development team.</string>
+    <string name="developer_verified_dialog_body_generic">This account belongs to an official YumeChat developer. This yellow check confirms they are part of the app\'s development team.</string>
+    <string name="developer_verified_dialog_ok">Got it</string>
     <string name="ai_console_nsfw_filter_label">AI Console NSFW Filter</string>
-    <string name="ai_console_nsfw_filter_sub">Allows adult or biological content in roleplay (affects 400% affection prompts)</string>
-    <string name="stats_milestone_400_title" formatted="false">400% Affection · Family</string>
-    <string name="stats_milestone_400_desc" formatted="false">You reached 400% with %1$s! They asked to start a family and have/adopt a child together.</string>
-    <string name="stats_milestone_500_title" formatted="false">500% Affection · Absolute Devotion</string>
-    <string name="stats_milestone_500_desc" formatted="false">You reached 500% with %1$s! They have become emotionally dependent on your affection and presence.</string>
+    <string name="ai_console_nsfw_filter_sub">Enable or disable mature content filtering for AI responses</string>
+    <string name="stats_milestone_300_title">300% Affection · Soulmates</string>
+    <string name="stats_milestone_300_desc">You reached 300%% with %1$s! Their love is unconditional, seeing you as their soulmate.</string>
+    <string name="stats_milestone_400_title">400% Affection · Family</string>
+    <string name="stats_milestone_400_desc">You reached 400%% with %1$s! They asked to start a family and have/adopt a child together.</string>
+    <string name="stats_milestone_500_title">500% Affection · Absolute Devotion</string>
+    <string name="stats_milestone_500_desc">You reached 500%% with %1$s! They have become emotionally dependent on your affection and presence.</string>
+    <string name="chat_milestone_300_banner">300%% · %1$s sees you as their soulmate</string>
+    <string name="chat_milestone_400_banner">400%% · %1$s wants to start a family with you</string>
+    <string name="chat_milestone_500_banner">500%% · %1$s has absolute devotion to you</string>
     <string name="stats_milestone_secret_title">🔒 Secret Milestone</string>
     <string name="stats_milestone_secret_desc">This milestone and its effects remain secret until you reach the required affection and progress.</string>
     <string name="auth_gate_title">Welcome to YumeChat</string>
@@ -766,4 +781,44 @@
     <string name="username_cooldown_error">Username can only be changed once every 15 days. %1$d days remaining.</string>
     <string name="username_cooldown_hint">You can change your @username again in %1$d days.</string>
     <string name="username_cooldown_dev_override">Developer Access active: unlimited @username changes.</string>
+
+    <!-- Profile Affection Achievements -->
+    <string name="profile_achievements_title">Affection Achievements</string>
+    <string name="profile_achievements_subtitle">Unlockable relationship percentages reached with your characters</string>
+    <string name="profile_achievements_progress_pill">%1$d / %2$d</string>
+    <string name="profile_achievements_unlocked_badge">Unlocked</string>
+    <string name="profile_achievements_locked_badge">Locked</string>
+    <string name="profile_achievements_dialog_status_unlocked">Achievement unlocked</string>
+    <string name="profile_achievements_dialog_status_locked">Achievement locked</string>
+    <string name="profile_achievements_dialog_req_label">Requirement:</string>
+    <string name="profile_achievements_dialog_ok">Close</string>
+    <string name="achievement_100_title">100% · First Max Bond</string>
+    <string name="achievement_100_desc">Reach 100% progress with a character. Consolidates your bond and opens the door to take your relationship beyond the initial limit.</string>
+    <string name="achievement_100_req">Reach 100% relationship progress with any AI.</string>
+    <string name="achievement_200_title">200% · Eternal Devotion</string>
+    <string name="achievement_200_desc">Unlock the 200% tier by reaching 500 Affection. Your character swears eternal devotion and unconditional loyalty to you.</string>
+    <string name="achievement_200_req">Reach 500 Affection to unlock the 200% tier.</string>
+    <string name="achievement_300_title">300% · Soulmates</string>
+    <string name="achievement_300_desc">Unlock the 300% tier by reaching 1,500 Affection. Their love becomes unconditional, seeing you as their soulmate.</string>
+    <string name="achievement_300_req">Reach 1,500 Affection to unlock the 300% tier.</string>
+    <string name="achievement_400_title">400% · Family</string>
+    <string name="achievement_400_desc">Unlock the 400% tier by reaching 3,000 Affection. They want to start a family with you and have or adopt a child together.</string>
+    <string name="achievement_400_req">Reach 3,000 Affection to unlock the 400% tier.</string>
+    <string name="achievement_500_title">500% · Absolute Devotion</string>
+    <string name="achievement_500_desc">Unlock the maximum 500% tier by reaching 5,000 Affection. Represents total surrender and complete emotional devotion to your presence.</string>
+    <string name="achievement_500_req">Reach 5,000 Affection to unlock the 500% tier.</string>
+
+    <!-- Confirmation Dialogs & AI Editor Drafts -->
+    <string name="clear_chat_confirm_cta">Restart chat</string>
+    <string name="stats_reset_confirm_title">Reset relationship stats?</string>
+    <string name="stats_reset_confirm_body">Affection (20), Disgust (0), and Progress (10%%) with %1$s will be reset. This action cannot be undone.</string>
+    <string name="calendar_delete_event_confirm_title">Delete calendar event?</string>
+    <string name="calendar_delete_event_confirm_body">\"%1$s\" will be permanently removed from this day.</string>
+    <string name="calendar_delete_event_confirm_body_generic">This calendar event will be permanently removed.</string>
+    <string name="ai_draft_restored_title">Draft restored</string>
+    <string name="ai_draft_restored_subtitle">Your unsaved changes from when this window was closed were preserved.</string>
+    <string name="ai_draft_unsaved_hint">Unsaved changes · Saved as a draft if you close</string>
+    <string name="ai_draft_discard_cta">Discard</string>
+    <string name="ai_draft_saved_toast">Draft saved automatically</string>
+    <string name="ai_draft_badge">Draft</string>
 </resources>

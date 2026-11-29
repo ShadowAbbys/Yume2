@@ -23,15 +23,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.ForumPost
+import com.example.data.local.ProfileAchievements
 import com.example.data.local.UserProfileModel
 import com.example.data.preferences.ApiConfig
 import com.example.data.remote.FirestoreSyncManager
 import com.example.data.repository.ForumRepository
 import com.example.ui.components.DeveloperConsolePasswordDialog
+import com.example.ui.components.DeveloperVerifiedBadge
+import com.example.ui.components.ProfileAchievementsSection
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.resolveComposeImageModel
 import com.example.ui.theme.NexoThemeTokens
@@ -82,8 +86,14 @@ fun UserProfileScreen(
         currentConfig.userUsername,
         currentConfig.userAvatarPath,
         currentConfig.userFullBodyPhotoPath,
-        currentConfig.userAboutForAi
+        currentConfig.userAboutForAi,
+        currentConfig.unlockedAchievements
     ) {
+        val localAchievements = if (isMyProfile) {
+            ProfileAchievements.normalizeIds(currentConfig.unlockedAchievements)
+        } else {
+            emptyList()
+        }
         if (profileUid.isBlank()) {
             profileModel = UserProfileModel(
                 userId = "",
@@ -91,7 +101,8 @@ fun UserProfileScreen(
                 username = if (isMyProfile) currentConfig.userUsername else "",
                 photoUrl = if (isMyProfile) currentConfig.userAvatarPath else null,
                 bannerPath = if (isMyProfile) currentConfig.userFullBodyPhotoPath else null,
-                aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else ""
+                aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else "",
+                unlockedAchievements = localAchievements
             )
             return@DisposableEffect onDispose {}
         }
@@ -105,13 +116,17 @@ fun UserProfileScreen(
                         username = if (isMyProfile) currentConfig.userUsername else "",
                         photoUrl = if (isMyProfile) currentConfig.userAvatarPath else null,
                         bannerPath = if (isMyProfile) currentConfig.userFullBodyPhotoPath else null,
-                        aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else ""
+                        aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else "",
+                        unlockedAchievements = localAchievements
                     )
                     return@addSnapshotListener
                 }
                 val data = doc.data
                 val followers = (data?.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                 val following = (data?.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val docAchievements = ProfileAchievements.normalizeIds(
+                    (data?.get("unlockedAchievements") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                )
                 val docPhoto = (data?.get("photoUrl") as? String)?.ifBlank { null }
                 val bannerFromDoc = (data?.get("bannerPath") as? String)?.ifBlank { null }
                 val docUsername = (data?.get("username") as? String)?.trim().orEmpty()
@@ -146,7 +161,9 @@ fun UserProfileScreen(
                     followersCount = followers.size,
                     followingCount = following.size,
                     followersList = followers,
-                    followingList = following
+                    followingList = following,
+                    isDeveloper = (data?.get("isDeveloper") as? Boolean) ?: false,
+                    unlockedAchievements = docAchievements
                 )
                 isFollowing = followers.contains(myUid)
             }
@@ -176,8 +193,27 @@ fun UserProfileScreen(
         username = if (isMyProfile) currentConfig.userUsername else "",
         photoUrl = if (isMyProfile) currentConfig.userAvatarPath else null,
         bannerPath = if (isMyProfile) currentConfig.userFullBodyPhotoPath else null,
-        aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else ""
+        aboutForAi = if (isMyProfile) currentConfig.userAboutForAi else "",
+        unlockedAchievements = if (isMyProfile) {
+            ProfileAchievements.normalizeIds(currentConfig.unlockedAchievements)
+        } else {
+            emptyList()
+        }
     )
+    val displayedAchievements = remember(
+        isMyProfile,
+        currentConfig.unlockedAchievements,
+        model.unlockedAchievements
+    ) {
+        ProfileAchievements.normalizeIds(
+            if (isMyProfile) {
+                currentConfig.unlockedAchievements + model.unlockedAchievements
+            } else {
+                model.unlockedAchievements
+            }
+        )
+    }
+    val isProfileDeveloper = if (isMyProfile) currentConfig.isDeveloperMode else model.isDeveloper
     val isMutualFriend = !isMyProfile &&
         myUid.isNotBlank() &&
         model.followersList.contains(myUid) &&
@@ -296,14 +332,25 @@ fun UserProfileScreen(
                                     text = model.displayName.ifBlank { "Usuario" },
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
-                                Icon(
-                                    imageVector = Icons.Rounded.Verified,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                if (isProfileDeveloper) {
+                                    DeveloperVerifiedBadge(
+                                        displayName = model.displayName,
+                                        iconSize = 22.dp,
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Verified,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                                 if (isMutualFriend) {
                                     Surface(
                                         shape = CircleShape,
@@ -507,6 +554,10 @@ fun UserProfileScreen(
                             )
                         }
                     }
+
+                    ProfileAchievementsSection(
+                        unlockedIds = displayedAchievements
+                    )
 
                     if (isMyProfile) {
                         val unlockedToastText = stringResource(R.string.profile_developer_unlocked_toast)
@@ -803,6 +854,13 @@ fun UserProfileScreen(
                                     },
                                     style = MaterialTheme.typography.bodyMedium
                                 )
+                                val itemIsDev = if (uid == myUid) currentConfig.isDeveloperMode else (resolved?.isDeveloper == true)
+                                if (itemIsDev) {
+                                    DeveloperVerifiedBadge(
+                                        displayName = resolved?.displayName.orEmpty(),
+                                        iconSize = 16.dp
+                                    )
+                                }
                             }
                         }
                     }

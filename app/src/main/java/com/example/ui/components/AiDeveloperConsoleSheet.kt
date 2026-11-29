@@ -507,9 +507,14 @@ fun AiDeveloperConsoleSheet(
                     valueSuffix = "%",
                     onValueChange = { next ->
                         val clamped = next.coerceIn(0, RelationshipStatsSnapshot.MAX_RELATIONSHIP_PROGRESS)
-                        progress = clamped
-                        // Unlock 200% tier automatically if developer sets progress above 100%
-                        if (clamped > RelationshipStatsSnapshot.BASE_RELATIONSHIP_CAP &&
+                        // Unlock cap tiers automatically if developer sets progress above thresholds
+                        if (clamped > 400 && affection < RelationshipStatsSnapshot.UNLOCK_500_AFFECTION_THRESHOLD) {
+                            affection = RelationshipStatsSnapshot.UNLOCK_500_AFFECTION_THRESHOLD
+                        } else if (clamped > 300 && affection < RelationshipStatsSnapshot.UNLOCK_400_AFFECTION_THRESHOLD) {
+                            affection = RelationshipStatsSnapshot.UNLOCK_400_AFFECTION_THRESHOLD
+                        } else if (clamped > 200 && affection < RelationshipStatsSnapshot.UNLOCK_300_AFFECTION_THRESHOLD) {
+                            affection = RelationshipStatsSnapshot.UNLOCK_300_AFFECTION_THRESHOLD
+                        } else if (clamped > RelationshipStatsSnapshot.BASE_RELATIONSHIP_CAP &&
                             affection < RelationshipStatsSnapshot.UNLOCK_200_AFFECTION_THRESHOLD
                         ) {
                             affection = RelationshipStatsSnapshot.UNLOCK_200_AFFECTION_THRESHOLD

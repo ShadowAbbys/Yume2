@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -55,12 +56,13 @@ fun JustAiEasterEggDialog(
     val messageText = stringResource(R.string.easter_egg_just_ai_format, cleanName)
     val okLabel = stringResource(R.string.easter_egg_ok_label)
     val density = LocalDensity.current
-    val okStrokeWidthPx = with(density) { 10.dp.toPx() }
+    val okStrokeWidthPx = with(density) { 8.dp.toPx() }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
             dismissOnBackPress = true,
             dismissOnClickOutside = false
         )
@@ -68,21 +70,21 @@ fun JustAiEasterEggDialog(
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
+                .fillMaxSize()
+                .padding(horizontal = 40.dp, vertical = 24.dp)
                 .testTag("just_ai_easter_egg_dialog")
         ) {
             // Outer DDLC pink frame with thicker top bar and sharp corners
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 380.dp)
+                    .widthIn(max = 280.dp)
                     .background(DdlcFramePink)
                     .padding(
-                        start = 6.dp,
-                        end = 6.dp,
-                        top = 22.dp,
-                        bottom = 6.dp
+                        start = 5.dp,
+                        end = 5.dp,
+                        top = 16.dp,
+                        bottom = 5.dp
                     )
             ) {
                 Column(
@@ -92,35 +94,35 @@ fun JustAiEasterEggDialog(
                         .fillMaxWidth()
                         .background(DdlcInnerBackground)
                         .border(width = 1.5.dp, color = DdlcInnerBorderPink)
-                        .padding(horizontal = 24.dp, vertical = 34.dp)
+                        .padding(horizontal = 20.dp, vertical = 22.dp)
                 ) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     Text(
                         text = messageText,
                         color = DdlcMessageInk,
                         fontFamily = FontFamily.SansSerif,
                         fontWeight = FontWeight.Normal,
-                        fontSize = 28.sp,
-                        lineHeight = 36.sp,
+                        fontSize = 22.sp,
+                        lineHeight = 28.sp,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("easter_egg_message_text")
                     )
 
-                    Spacer(modifier = Modifier.height(34.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
 
                     // Classic DDLC "OK" graphic button: chunky white bold text with thick magenta outline
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .heightIn(min = 52.dp)
-                            .widthIn(min = 104.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .heightIn(min = 48.dp)
+                            .widthIn(min = 88.dp)
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable(onClick = onDismiss)
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                            .padding(horizontal = 14.dp, vertical = 4.dp)
                             .semantics {
                                 role = Role.Button
                                 contentDescription = okLabel
@@ -130,7 +132,7 @@ fun JustAiEasterEggDialog(
                         val okStyle = TextStyle(
                             fontFamily = FontFamily.SansSerif,
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = 30.sp,
+                            fontSize = 24.sp,
                             letterSpacing = 1.sp,
                             textAlign = TextAlign.Center
                         )

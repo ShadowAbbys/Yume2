@@ -118,7 +118,9 @@ object FirestoreSyncManager {
         username: String = "",
         avatarPath: String?,
         bannerPath: String?,
-        aboutForAi: String
+        aboutForAi: String,
+        isDeveloper: Boolean = false,
+        unlockedAchievements: List<String> = emptyList()
     ) {
         val user = Firebase.auth.currentUser ?: return
         val uid = user.uid
@@ -130,6 +132,7 @@ object FirestoreSyncManager {
         val cleanUsername = ApiConfigStore.sanitizeUsername(username).take(60)
         val cleanAbout = aboutForAi.trim().take(4000)
         val cleanEmail = (user.email ?: "").take(200)
+        val cleanAchievements = com.example.data.local.ProfileAchievements.normalizeIds(unlockedAchievements)
         val portablePhoto = AvatarStorage.encodeAvatarForCloudDataUri(
             path = avatarPath,
             maxDimension = 256,
@@ -156,6 +159,7 @@ object FirestoreSyncManager {
                 "username" to cleanUsername,
                 "photoUrl" to portablePhoto,
                 "userFullBodyDataUri" to portableBanner,
+                "unlockedAchievements" to cleanAchievements,
                 "updatedAt" to System.currentTimeMillis(),
                 "cloudUpdatedAt" to FieldValue.serverTimestamp()
             )
@@ -167,6 +171,10 @@ object FirestoreSyncManager {
                 val snapshot = transaction.get(profileRef)
                 val followers = (snapshot.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                 val following = (snapshot.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val remoteAchievements = (snapshot.get("unlockedAchievements") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val mergedAchievements = com.example.data.local.ProfileAchievements.normalizeIds(
+                    remoteAchievements + cleanAchievements
+                )
 
                 val publicProfileMap = mapOf(
                     "userId" to uid,
@@ -180,6 +188,8 @@ object FirestoreSyncManager {
                     "followingList" to following,
                     "followersCount" to followers.size,
                     "followingCount" to following.size,
+                    "isDeveloper" to isDeveloper,
+                    "unlockedAchievements" to mergedAchievements,
                     "updatedAt" to System.currentTimeMillis()
                 )
                 transaction.set(profileRef, publicProfileMap, SetOptions.merge())
@@ -190,6 +200,117 @@ object FirestoreSyncManager {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Error sincronizando datos con Firestore", e)
+        }
+    }
+
+    suspend fun syncDeveloperBadge(
+        context: Context,
+        isDeveloper: Boolean,
+        fallbackDisplayName: String = ""
+    ) {
+        val currentUser = Firebase.auth.currentUser ?: return
+        val uid = currentUser.uid
+        val resolvedName = fallbackDisplayName.trim().ifBlank {
+            currentUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+                ?: currentUser.email?.substringBefore("@")
+                ?: "Usuario"
+        }.take(120)
+        try {
+            val db = getFirestore(context)
+            val profileRef = db.collection("profiles").document(uid)
+            db.runTransaction { transaction ->
+                val snapshot = transaction.get(profileRef)
+                if (snapshot.exists()) {
+                    transaction.update(
+                        profileRef,
+                        mapOf(
+                            "isDeveloper" to isDeveloper,
+                            "updatedAt" to System.currentTimeMillis()
+                        )
+                    )
+                } else {
+                    transaction.set(
+                        profileRef,
+                        mapOf(
+                            "userId" to uid,
+                            "displayName" to resolvedName,
+                            "email" to (currentUser.email ?: "").take(200),
+                            "followersList" to emptyList<String>(),
+                            "followingList" to emptyList<String>(),
+                            "followersCount" to 0,
+                            "followingCount" to 0,
+                            "isDeveloper" to isDeveloper,
+                            "updatedAt" to System.currentTimeMillis()
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Error sincronizando insignia developer en Firestore", e)
+        }
+    }
+
+    suspend fun syncAchievements(
+        context: Context,
+        unlockedAchievements: List<String>,
+        fallbackDisplayName: String = "",
+        isDeveloper: Boolean = false
+    ) {
+        val currentUser = Firebase.auth.currentUser ?: return
+        val uid = currentUser.uid
+        val cleanAchievements = com.example.data.local.ProfileAchievements.normalizeIds(unlockedAchievements)
+        val resolvedName = fallbackDisplayName.trim().ifBlank {
+            currentUser.displayName?.trim()?.takeIf { it.isNotBlank() }
+                ?: currentUser.email?.substringBefore("@")
+                ?: "Usuario"
+        }.take(120)
+        try {
+            val db = getFirestore(context)
+            val profileRef = db.collection("profiles").document(uid)
+            db.runTransaction { transaction ->
+                val snapshot = transaction.get(profileRef)
+                if (snapshot.exists()) {
+                    val remoteAchievements = (snapshot.get("unlockedAchievements") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        ?: emptyList()
+                    val merged = com.example.data.local.ProfileAchievements.normalizeIds(
+                        remoteAchievements + cleanAchievements
+                    )
+                    if (merged != remoteAchievements) {
+                        transaction.update(
+                            profileRef,
+                            mapOf(
+                                "unlockedAchievements" to merged,
+                                "updatedAt" to System.currentTimeMillis()
+                            )
+                        )
+                    }
+                } else {
+                    transaction.set(
+                        profileRef,
+                        mapOf(
+                            "userId" to uid,
+                            "displayName" to resolvedName,
+                            "email" to (currentUser.email ?: "").take(200),
+                            "followersList" to emptyList<String>(),
+                            "followingList" to emptyList<String>(),
+                            "followersCount" to 0,
+                            "followingCount" to 0,
+                            "isDeveloper" to isDeveloper,
+                            "unlockedAchievements" to cleanAchievements,
+                            "updatedAt" to System.currentTimeMillis()
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Error sincronizando logros en Firestore", e)
         }
     }
 
@@ -306,6 +427,9 @@ object FirestoreSyncManager {
                 if (!doc.exists()) return@runCatching null
                 val followers = (doc.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                 val following = (doc.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val achievements = com.example.data.local.ProfileAchievements.normalizeIds(
+                    (doc.get("unlockedAchievements") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                )
                 UserProfileModel(
                     userId = uid,
                     displayName = doc.getString("displayName")?.ifBlank { "Usuario" } ?: "Usuario",
@@ -317,7 +441,9 @@ object FirestoreSyncManager {
                     followersCount = followers.size,
                     followingCount = following.size,
                     followersList = followers,
-                    followingList = following
+                    followingList = following,
+                    isDeveloper = doc.getBoolean("isDeveloper") ?: false,
+                    unlockedAchievements = achievements
                 )
             }.getOrNull()
         }
@@ -983,25 +1109,26 @@ object FirestoreSyncManager {
         } ?: emptyList()
     }
 
-    suspend fun searchProfilesByQuery(
+    suspend fun fetchAllSearchableProfiles(
         context: Context,
-        queryText: String,
-        limit: Int = 25
+        maxScan: Long = 400L
     ): List<UserProfileModel> = withContext(Dispatchers.IO) {
         if (Firebase.auth.currentUser == null) return@withContext emptyList()
-        val clean = queryText.trim().removePrefix("@")
-        withTimeoutOrNull(6_000L) {
+        withTimeoutOrNull(8_000L) {
             runCatching {
                 val db = getFirestore(context)
                 val snap = db.collection("profiles")
-                    .limit(120L)
+                    .limit(maxScan)
                     .get()
                     .await()
-                val allProfiles = snap.documents.mapNotNull { doc ->
+                snap.documents.mapNotNull { doc ->
                     val uid = doc.id.ifBlank { doc.getString("userId").orEmpty() }
                     if (uid.isBlank()) return@mapNotNull null
                     val followers = (doc.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
                     val following = (doc.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                    val achievements = com.example.data.local.ProfileAchievements.normalizeIds(
+                        (doc.get("unlockedAchievements") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                    )
                     UserProfileModel(
                         userId = uid,
                         displayName = doc.getString("displayName")?.ifBlank { "Usuario" } ?: "Usuario",
@@ -1013,31 +1140,29 @@ object FirestoreSyncManager {
                         followersCount = followers.size,
                         followingCount = following.size,
                         followersList = followers,
-                        followingList = following
+                        followingList = following,
+                        isDeveloper = doc.getBoolean("isDeveloper") ?: false,
+                        unlockedAchievements = achievements
                     )
                 }
-                val matched = if (clean.isBlank()) {
-                    allProfiles.sortedByDescending { it.followersCount }
-                } else {
-                    allProfiles.filter { profile ->
-                        profile.displayName.contains(clean, ignoreCase = true) ||
-                            profile.username.contains(clean, ignoreCase = true)
-                    }.sortedWith(
-                        compareByDescending<UserProfileModel> {
-                            it.username.equals(clean, ignoreCase = true) ||
-                                it.displayName.equals(clean, ignoreCase = true)
-                        }.thenByDescending {
-                            it.username.startsWith(clean, ignoreCase = true) ||
-                                it.displayName.startsWith(clean, ignoreCase = true)
-                        }.thenByDescending { it.followersCount }
-                    )
-                }
-                matched.take(limit)
             }.onFailure { e ->
                 if (e is CancellationException) throw e
-                Log.e(TAG, "Error searching profiles", e)
+                Log.e(TAG, "Error fetching searchable profiles", e)
             }.getOrNull()
         } ?: emptyList()
+    }
+
+    suspend fun searchProfilesByQuery(
+        context: Context,
+        queryText: String,
+        limit: Int = 25
+    ): List<UserProfileModel> {
+        val allProfiles = fetchAllSearchableProfiles(context)
+        return com.example.data.local.ProfileSearchMatcher.filterAndSort(
+            profiles = allProfiles,
+            rawQuery = queryText,
+            limit = limit
+        )
     }
 
     suspend fun createSocialNotification(

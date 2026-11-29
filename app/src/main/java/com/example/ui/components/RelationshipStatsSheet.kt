@@ -386,15 +386,33 @@ fun RelationshipStatsSheet(
                 }
             }
 
+            val affectionMilestones = listOf(
+                (RelationshipStatsSnapshot.UNLOCK_200_AFFECTION_THRESHOLD.toFloat() / RelationshipStatsSnapshot.MAX_AFFECTION) to "200% (500)",
+                (RelationshipStatsSnapshot.UNLOCK_300_AFFECTION_THRESHOLD.toFloat() / RelationshipStatsSnapshot.MAX_AFFECTION) to "300% (1.5k)",
+                (RelationshipStatsSnapshot.UNLOCK_400_AFFECTION_THRESHOLD.toFloat() / RelationshipStatsSnapshot.MAX_AFFECTION) to "400% (3k)",
+                (RelationshipStatsSnapshot.UNLOCK_500_AFFECTION_THRESHOLD.toFloat() / RelationshipStatsSnapshot.MAX_AFFECTION) to "500% (5k)"
+            )
+            val affectionNextLabel = when {
+                !snapshot.is200CapUnlocked ->
+                    "500 Cariño desbloquea 200% (faltan ${RelationshipStatsSnapshot.UNLOCK_200_AFFECTION_THRESHOLD - snapshot.affection})"
+                !snapshot.is300CapUnlocked ->
+                    "1500 Cariño desbloquea 300% (faltan ${RelationshipStatsSnapshot.UNLOCK_300_AFFECTION_THRESHOLD - snapshot.affection})"
+                !snapshot.is400CapUnlocked ->
+                    "3000 Cariño desbloquea 400% (faltan ${RelationshipStatsSnapshot.UNLOCK_400_AFFECTION_THRESHOLD - snapshot.affection})"
+                !snapshot.is500CapUnlocked ->
+                    "5000 Cariño desbloquea 500% (faltan ${RelationshipStatsSnapshot.UNLOCK_500_AFFECTION_THRESHOLD - snapshot.affection})"
+                else ->
+                    "¡Todos los topes desbloqueados hasta el 500%!"
+            }
+
             // Stat 1: Cariño
             NumericStatCard(
                 icon = Icons.Rounded.Favorite,
                 label = stringResource(R.string.stats_affection_label),
                 value = snapshot.affection,
                 maxVisualScale = RelationshipStatsSnapshot.MAX_AFFECTION,
-                milestoneFraction = RelationshipStatsSnapshot.UNLOCK_200_AFFECTION_THRESHOLD.toFloat() /
-                    RelationshipStatsSnapshot.MAX_AFFECTION.toFloat(),
-                milestoneLabel = "500 desbloquea 200%",
+                milestones = affectionMilestones,
+                milestoneLabel = affectionNextLabel,
                 description = stringResource(R.string.stats_affection_desc),
                 accentColor = MaterialTheme.colorScheme.primary,
                 trackColor = extended.searchPillBg,
@@ -408,7 +426,7 @@ fun RelationshipStatsSheet(
                 label = stringResource(R.string.stats_disgust_label),
                 value = snapshot.disgust,
                 maxVisualScale = RelationshipStatsSnapshot.MAX_DISGUST,
-                milestoneFraction = null,
+                milestones = emptyList(),
                 milestoneLabel = null,
                 description = stringResource(R.string.stats_disgust_desc),
                 accentColor = MaterialTheme.colorScheme.error,
@@ -417,7 +435,7 @@ fun RelationshipStatsSheet(
                 testTag = "stat_card_disgust"
             )
 
-            // Stat 3: Avance de la relación (0% -> 100% -> 200% unlocked at 500 Cariño)
+            // Stat 3: Avance de la relación (0% -> 500%)
             RelationshipProgressCard(
                 personaName = activeProfile.displayName(),
                 snapshot = snapshot,
@@ -448,10 +466,30 @@ fun RelationshipStatsSheet(
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
-            title = { Text(stringResource(R.string.stats_reset_button)) },
+            modifier = Modifier.testTag("stats_reset_confirm_dialog"),
+            icon = {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            },
+            title = { Text(stringResource(R.string.stats_reset_confirm_title)) },
             text = {
                 Text(
-                    "Se restablecerán Cariño (20), Disgusto (0) y Avance (10%) con ${activeProfile.name}."
+                    stringResource(
+                        R.string.stats_reset_confirm_body,
+                        activeProfile.displayName()
+                    )
                 )
             },
             confirmButton = {
@@ -461,7 +499,8 @@ fun RelationshipStatsSheet(
                         showResetConfirm = false
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
                     ),
                     modifier = Modifier.testTag("confirm_reset_stats_button")
                 ) {
@@ -469,7 +508,10 @@ fun RelationshipStatsSheet(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showResetConfirm = false }) {
+                TextButton(
+                    onClick = { showResetConfirm = false },
+                    modifier = Modifier.testTag("cancel_reset_stats_button")
+                ) {
                     Text(stringResource(R.string.cancel))
                 }
             }
@@ -483,7 +525,7 @@ private fun NumericStatCard(
     label: String,
     value: Int,
     maxVisualScale: Int,
-    milestoneFraction: Float?,
+    milestones: List<Pair<Float, String>> = emptyList(),
     milestoneLabel: String?,
     description: String,
     accentColor: Color,
@@ -568,16 +610,16 @@ private fun NumericStatCard(
                         .clip(CircleShape)
                         .background(accentColor)
                 )
-                if (milestoneFraction != null) {
+                milestones.forEach { (fraction, _) ->
                     Row(modifier = Modifier.fillMaxWidth()) {
-                        Spacer(modifier = Modifier.weight(milestoneFraction.coerceIn(0.01f, 0.99f)))
+                        Spacer(modifier = Modifier.weight(fraction.coerceIn(0.005f, 0.995f)))
                         Box(
                             modifier = Modifier
                                 .width(2.dp)
                                 .fillMaxHeight()
                                 .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f))
                         )
-                        Spacer(modifier = Modifier.weight((1f - milestoneFraction).coerceIn(0.01f, 0.99f)))
+                        Spacer(modifier = Modifier.weight((1f - fraction).coerceIn(0.005f, 0.995f)))
                     }
                 }
             }
@@ -589,6 +631,33 @@ private fun NumericStatCard(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium
                 )
+            }
+
+            if (milestones.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    milestones.forEach { (fraction, mLabel) ->
+                        val isReached = value >= (fraction * maxVisualScale).roundToInt()
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isReached) accentColor.copy(alpha = 0.15f) else trackColor.copy(alpha = 0.7f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isReached) accentColor.copy(alpha = 0.4f) else borderColor
+                            )
+                        ) {
+                            Text(
+                                text = (if (isReached) "✓ " else "🔒 ") + mLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (isReached) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isReached) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             Text(
@@ -608,15 +677,30 @@ private fun RelationshipProgressCard(
     borderColor: Color
 ) {
     val extended = NexoThemeTokens.colors
-    val firstTierFraction by animateFloatAsState(
-        targetValue = (snapshot.relationshipProgress.coerceAtMost(100) / 100f).coerceIn(0f, 1f),
+    val tier1Fraction by animateFloatAsState(
+        targetValue = (snapshot.relationshipProgress.coerceIn(0, 100) / 100f),
         animationSpec = tween(420),
         label = "progress_tier_1"
     )
-    val secondTierFraction by animateFloatAsState(
-        targetValue = ((snapshot.relationshipProgress - 100).coerceAtLeast(0) / 100f).coerceIn(0f, 1f),
+    val tier2Fraction by animateFloatAsState(
+        targetValue = ((snapshot.relationshipProgress - 100).coerceIn(0, 100) / 100f),
         animationSpec = tween(420),
         label = "progress_tier_2"
+    )
+    val tier3Fraction by animateFloatAsState(
+        targetValue = ((snapshot.relationshipProgress - 200).coerceIn(0, 100) / 100f),
+        animationSpec = tween(420),
+        label = "progress_tier_3"
+    )
+    val tier4Fraction by animateFloatAsState(
+        targetValue = ((snapshot.relationshipProgress - 300).coerceIn(0, 100) / 100f),
+        animationSpec = tween(420),
+        label = "progress_tier_4"
+    )
+    val tier5Fraction by animateFloatAsState(
+        targetValue = ((snapshot.relationshipProgress - 400).coerceIn(0, 100) / 100f),
+        animationSpec = tween(420),
+        label = "progress_tier_5"
     )
 
     Surface(
@@ -679,13 +763,13 @@ private fun RelationshipProgressCard(
                 }
             }
 
-            // Segmented 0%..100% + 100%..200% bar
+            // Segmented 0%..500% (5 segments of 100% each)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                // 0% -> 100%
+                // Tier 1: 0% -> 100%
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -695,7 +779,7 @@ private fun RelationshipProgressCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(firstTierFraction)
+                            .fillMaxWidth(tier1Fraction)
                             .fillMaxHeight()
                             .clip(CircleShape)
                             .background(
@@ -706,49 +790,107 @@ private fun RelationshipProgressCard(
                     )
                 }
 
-                // 100% -> 200% (locked until Cariño >= 500)
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(12.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (snapshot.is200CapUnlocked) {
-                                trackColor
-                            } else {
-                                trackColor.copy(alpha = 0.5f)
-                            }
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = if (snapshot.is200CapUnlocked) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                            } else {
-                                borderColor
-                            },
-                            shape = CircleShape
-                        )
-                ) {
+                // Tiers 2 to 5: 200%, 300%, 400%, 500%
+                val higherTiers = listOf(
+                    tier2Fraction to snapshot.is200CapUnlocked,
+                    tier3Fraction to snapshot.is300CapUnlocked,
+                    tier4Fraction to snapshot.is400CapUnlocked,
+                    tier5Fraction to snapshot.is500CapUnlocked
+                )
+                higherTiers.forEach { (fraction, isUnlocked) ->
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .fillMaxWidth(secondTierFraction)
-                            .fillMaxHeight()
-                            .align(Alignment.CenterStart)
+                            .weight(1f)
+                            .height(12.dp)
                             .clip(CircleShape)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        MaterialTheme.colorScheme.secondary,
-                                        MaterialTheme.colorScheme.primary
-                                    )
-                                )
+                            .background(if (isUnlocked) trackColor else trackColor.copy(alpha = 0.45f))
+                            .border(
+                                width = 1.dp,
+                                color = if (isUnlocked) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else borderColor,
+                                shape = CircleShape
                             )
+                    ) {
+                        if (isUnlocked) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fraction)
+                                    .fillMaxHeight()
+                                    .align(Alignment.CenterStart)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                MaterialTheme.colorScheme.secondary,
+                                                MaterialTheme.colorScheme.primary
+                                            )
+                                        )
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Labels for tiers: 100%, 200%, 300%, 400%, 500%
+            Row(
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val tierHeaders = listOf(
+                    "100%" to true,
+                    "200%" to snapshot.is200CapUnlocked,
+                    "300%" to snapshot.is300CapUnlocked,
+                    "400%" to snapshot.is400CapUnlocked,
+                    "500%" to snapshot.is500CapUnlocked
+                )
+                tierHeaders.forEach { (label, unlocked) ->
+                    Text(
+                        text = (if (unlocked) "" else "🔒 ") + label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (unlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        fontWeight = if (unlocked) FontWeight.Bold else FontWeight.Normal
                     )
                 }
             }
 
             // Cap unlock status pill
+            val capText = when {
+                snapshot.is500CapUnlocked ->
+                    stringResource(R.string.stats_cap_all_unlocked)
+                snapshot.is400CapUnlocked ->
+                    stringResource(
+                        R.string.stats_cap_unlocked_next,
+                        400,
+                        500,
+                        RelationshipStatsSnapshot.UNLOCK_500_AFFECTION_THRESHOLD,
+                        (RelationshipStatsSnapshot.UNLOCK_500_AFFECTION_THRESHOLD - snapshot.affection).coerceAtLeast(0)
+                    )
+                snapshot.is300CapUnlocked ->
+                    stringResource(
+                        R.string.stats_cap_unlocked_next,
+                        300,
+                        400,
+                        RelationshipStatsSnapshot.UNLOCK_400_AFFECTION_THRESHOLD,
+                        (RelationshipStatsSnapshot.UNLOCK_400_AFFECTION_THRESHOLD - snapshot.affection).coerceAtLeast(0)
+                    )
+                snapshot.is200CapUnlocked ->
+                    stringResource(
+                        R.string.stats_cap_unlocked_next,
+                        200,
+                        300,
+                        RelationshipStatsSnapshot.UNLOCK_300_AFFECTION_THRESHOLD,
+                        (RelationshipStatsSnapshot.UNLOCK_300_AFFECTION_THRESHOLD - snapshot.affection).coerceAtLeast(0)
+                    )
+                else ->
+                    stringResource(
+                        R.string.stats_cap_locked_tier,
+                        200,
+                        RelationshipStatsSnapshot.UNLOCK_200_AFFECTION_THRESHOLD,
+                        (RelationshipStatsSnapshot.UNLOCK_200_AFFECTION_THRESHOLD - snapshot.affection).coerceAtLeast(0)
+                    )
+            }
+
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = if (snapshot.is200CapUnlocked) {
@@ -778,11 +920,7 @@ private fun RelationshipProgressCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = if (snapshot.is200CapUnlocked) {
-                            stringResource(R.string.stats_cap_unlocked)
-                        } else {
-                            stringResource(R.string.stats_cap_locked, snapshot.affectionNeededForUnlock)
-                        },
+                        text = capText,
                         style = MaterialTheme.typography.labelMedium,
                         color = if (snapshot.is200CapUnlocked) {
                             MaterialTheme.colorScheme.primary
@@ -793,18 +931,33 @@ private fun RelationshipProgressCard(
                 }
             }
 
-            if (snapshot.hasReachedEternalDevotion || snapshot.hasSurpassed100) {
-                val is200 = snapshot.hasReachedEternalDevotion
+            val highestMilestone = when {
+                snapshot.hasReached500 -> 500
+                snapshot.hasReached400 -> 400
+                snapshot.hasReached300 -> 300
+                snapshot.hasReachedEternalDevotion -> 200
+                snapshot.hasSurpassed100 -> 100
+                else -> 0
+            }
+
+            if (highestMilestone > 0) {
+                val (titleRes, descRes) = when (highestMilestone) {
+                    500 -> R.string.stats_milestone_500_title to R.string.stats_milestone_500_desc
+                    400 -> R.string.stats_milestone_400_title to R.string.stats_milestone_400_desc
+                    300 -> R.string.stats_milestone_300_title to R.string.stats_milestone_300_desc
+                    200 -> R.string.stats_milestone_200_title to R.string.stats_milestone_200_desc
+                    else -> R.string.stats_milestone_100_plus_title to R.string.stats_milestone_100_plus_desc
+                }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (is200) {
+                    color = if (highestMilestone >= 200) {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     } else {
                         MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
                     },
                     border = BorderStroke(
                         width = 1.dp,
-                        color = if (is200) {
+                        color = if (highestMilestone >= 200) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
                         } else {
                             MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
@@ -812,7 +965,7 @@ private fun RelationshipProgressCard(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag(if (is200) "stats_milestone_200_card" else "stats_milestone_100_plus_card")
+                        .testTag("stats_milestone_${highestMilestone}_card")
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -820,25 +973,20 @@ private fun RelationshipProgressCard(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Icon(
-                            imageVector = if (is200) Icons.Rounded.Favorite else Icons.Rounded.AutoAwesome,
+                            imageVector = if (highestMilestone >= 200) Icons.Rounded.Favorite else Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = if (is200) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                            tint = if (highestMilestone >= 200) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = stringResource(
-                                    if (is200) R.string.stats_milestone_200_title else R.string.stats_milestone_100_plus_title
-                                ),
+                                text = stringResource(titleRes),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = if (is200) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSecondaryContainer
+                                color = if (highestMilestone >= 200) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSecondaryContainer
                             )
                             Text(
-                                text = stringResource(
-                                    if (is200) R.string.stats_milestone_200_desc else R.string.stats_milestone_100_plus_desc,
-                                    personaName
-                                ),
+                                text = stringResource(descRes, personaName),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )

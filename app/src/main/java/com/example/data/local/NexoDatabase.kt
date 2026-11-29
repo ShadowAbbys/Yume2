@@ -397,7 +397,7 @@ abstract class NexoDatabase : RoomDatabase() {
                         MIGRATION_17_18,
                         MIGRATION_18_19
                     )
-                    .fallbackToDestructiveMigrationOnDowngrade()
+                    .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
             }

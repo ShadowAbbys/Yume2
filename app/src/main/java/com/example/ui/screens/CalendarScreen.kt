@@ -434,6 +434,7 @@ private fun AiCalendarDetailView(
 
     var showEventEditor by remember { mutableStateOf(false) }
     var editingEvent by remember { mutableStateOf<CalendarEventEntity?>(null) }
+    var eventPendingDeletion by remember { mutableStateOf<CalendarEventEntity?>(null) }
     var showRelationshipDialog by remember { mutableStateOf(false) }
 
     BackHandler(onBack = onBackToSelector)
@@ -915,8 +916,10 @@ private fun AiCalendarDetailView(
                                         )
                                     }
                                     IconButton(
-                                        onClick = { onDeleteEvent(event.id) },
-                                        modifier = Modifier.size(36.dp)
+                                        onClick = { eventPendingDeletion = event },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("delete_calendar_event_${event.id}")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.DeleteOutline,
@@ -1029,6 +1032,68 @@ private fun AiCalendarDetailView(
                 onEvaluateRelationshipWithAi(profile.id)
             },
             onDismiss = { showRelationshipDialog = false }
+        )
+    }
+
+    eventPendingDeletion?.let { targetEvent ->
+        AlertDialog(
+            onDismissRequest = { eventPendingDeletion = null },
+            modifier = Modifier.testTag("calendar_delete_event_confirm_dialog"),
+            icon = {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            },
+            title = {
+                Text(stringResource(R.string.calendar_delete_event_confirm_title))
+            },
+            text = {
+                Text(
+                    if (targetEvent.title.isNotBlank()) {
+                        stringResource(
+                            R.string.calendar_delete_event_confirm_body,
+                            targetEvent.title
+                        )
+                    } else {
+                        stringResource(R.string.calendar_delete_event_confirm_body_generic)
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val idToDelete = targetEvent.id
+                        eventPendingDeletion = null
+                        onDeleteEvent(idToDelete)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_calendar_event_button")
+                ) {
+                    Text(stringResource(R.string.delete))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { eventPendingDeletion = null },
+                    modifier = Modifier.testTag("cancel_delete_calendar_event_button")
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
         )
     }
 }

@@ -230,6 +230,7 @@
         "appLanguage": { "type": "string" },
         "deletedBuiltInPersonaIds": { "type": "array", "items": { "type": "string" } },
         "customMacroCategories": { "type": "array", "items": { "type": "string" } },
+        "unlockedAchievements": { "type": "array", "items": { "type": "string" } },
         "updatedAt": { "type": "integer" },
         "cloudUpdatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
       },
@@ -251,6 +252,8 @@
         "followingList": { "type": "array", "items": { "type": "string" } },
         "followersCount": { "type": "integer" },
         "followingCount": { "type": "integer" },
+        "isDeveloper": { "type": "boolean" },
+        "unlockedAchievements": { "type": "array", "items": { "type": "string" } },
         "updatedAt": { "type": "integer" }
       },
       "required": ["userId", "displayName"]

@@ -75,6 +75,7 @@ fun AssistantsScreen(
     mutualFriendsCount: Int = 0,
     allMacros: List<AiMacroEntity> = emptyList(),
     macroCategories: List<String> = MacroCategory.defaults,
+    draftKeys: Set<String> = emptySet(),
     onCreateNewAi: () -> Unit,
     onCreateGroup: () -> Unit,
     onEditProfile: (AiProfileEntity) -> Unit,
@@ -142,6 +143,7 @@ fun AssistantsScreen(
             )
 
             if (activeSubTab == AssistantsSubTab.PERSONAS) {
+                val hasNewDraft = com.example.data.local.AiProfileDraft.NEW_DRAFT_KEY in draftKeys
                 Button(
                     onClick = onCreateNewAi,
                     shape = CircleShape,
@@ -159,7 +161,13 @@ fun AssistantsScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.create_ai))
+                    Text(
+                        text = if (hasNewDraft) {
+                            "${stringResource(R.string.create_ai)} • ${stringResource(R.string.ai_draft_badge)}"
+                        } else {
+                            stringResource(R.string.create_ai)
+                        }
+                    )
                 }
             }
         }
@@ -413,6 +421,23 @@ fun AssistantsScreen(
                                                 vertical = 3.dp
                                             )
                                         )
+                                    }
+                                    if (profile.id in draftKeys) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.tertiaryContainer
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.ai_draft_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.padding(
+                                                    horizontal = 8.dp,
+                                                    vertical = 3.dp
+                                                )
+                                            )
+                                        }
                                     }
                                 }
                                 Text(

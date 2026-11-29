@@ -89,6 +89,7 @@ describe("YumeChat User Cloud Backup Security Rules", () => {
         appLanguage: "SPANISH",
         deletedBuiltInPersonaIds: ["mentora"],
         customMacroCategories: ["Estudio", "Romance"],
+        unlockedAchievements: ["100", "200", "300"],
         updatedAt: now,
         cloudUpdatedAt: ts
       })
@@ -372,9 +373,15 @@ describe("YumeChat Public Profiles & YumeFeed Security Rules", () => {
         followingList: [],
         followersCount: 0,
         followingCount: 0,
+        isDeveloper: true,
+        unlockedAchievements: ["100", "200", "300", "400", "500"],
         updatedAt: now
       })
     );
+
+    const aliceSnap = await assertSucceeds(bobDb.collection("profiles").doc("alice").get());
+    assert.equal(aliceSnap.data().isDeveloper, true);
+    assert.deepEqual(aliceSnap.data().unlockedAchievements, ["100", "200", "300", "400", "500"]);
 
     // Bob can update ONLY followersList/followersCount/updatedAt when following Alice
     await assertSucceeds(
@@ -385,11 +392,53 @@ describe("YumeChat Public Profiles & YumeFeed Security Rules", () => {
       })
     );
 
-    // Bob cannot hijack Alice's displayName or email
+    // Bob cannot hijack Alice's displayName, isDeveloper, or unlockedAchievements
     await assertFails(
       bobDb.collection("profiles").doc("alice").update({
         displayName: "Hacked Alice",
         updatedAt: now + 2
+      })
+    );
+    await assertFails(
+      bobDb.collection("profiles").doc("alice").update({
+        isDeveloper: false,
+        updatedAt: now + 2
+      })
+    );
+    await assertFails(
+      bobDb.collection("profiles").doc("alice").update({
+        unlockedAchievements: ["100"],
+        updatedAt: now + 2
+      })
+    );
+
+    // Bob cannot create a missing profile for Charlie with isDeveloper: true or pre-unlocked achievements
+    await assertFails(
+      bobDb.collection("profiles").doc("charlie").set({
+        userId: "charlie",
+        displayName: "Charlie",
+        followersList: ["bob"],
+        followersCount: 1,
+        isDeveloper: true,
+        updatedAt: now + 2
+      })
+    );
+    await assertFails(
+      bobDb.collection("profiles").doc("charlie").set({
+        userId: "charlie",
+        displayName: "Charlie",
+        followersList: ["bob"],
+        followersCount: 1,
+        unlockedAchievements: ["500"],
+        updatedAt: now + 2
+      })
+    );
+
+    // Invalid unlockedAchievements type (e.g. number instead of list) is rejected
+    await assertFails(
+      aliceDb.collection("profiles").doc("alice").update({
+        unlockedAchievements: 500,
+        updatedAt: now + 3
       })
     );
 

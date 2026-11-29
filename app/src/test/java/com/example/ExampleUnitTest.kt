@@ -13,25 +13,25 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun `version policy detects client 2 or more versions behind by semantic version`() {
+  fun `version policy detects any client older than latest semantic version`() {
     val policy = AppVersionPolicy(
       minRequiredVersionCode = 1L,
-      latestVersionCode = 4L,
+      latestVersionCode = 8L,
       minRequiredVersionName = "0.1.0",
-      latestVersionName = "0.1.3"
+      latestVersionName = "0.2.8"
     )
 
-    // Current version 0.1.1 is 2 versions behind 0.1.3 -> should be true
-    assertTrue(policy.isTwoOrMoreVersionsBehind(currentCode = 2, currentName = "0.1.1"))
+    // Current version 0.2.6 is 2 versions behind 0.2.8 -> should be true
+    assertTrue(policy.isOutdatedVersion(currentCode = 6, currentName = "0.2.6"))
 
-    // Current version 0.1.0 is 3 versions behind 0.1.3 -> should be true
-    assertTrue(policy.isTwoOrMoreVersionsBehind(currentCode = 1, currentName = "0.1.0"))
+    // Current version 0.1.0 is older than 0.2.8 -> should be true
+    assertTrue(policy.isOutdatedVersion(currentCode = 1, currentName = "0.1.0"))
 
-    // Current version 0.1.2 is 1 version behind 0.1.3 -> should be false
-    assertFalse(policy.isTwoOrMoreVersionsBehind(currentCode = 3, currentName = "0.1.2"))
+    // Current version 0.2.7 is 1 version behind 0.2.8 -> should be true
+    assertTrue(policy.isOutdatedVersion(currentCode = 7, currentName = "0.2.7"))
 
-    // Current version 0.1.3 is up to date -> should be false
-    assertFalse(policy.isTwoOrMoreVersionsBehind(currentCode = 4, currentName = "0.1.3"))
+    // Current version 0.2.8 (code 8) is up to date -> should be false
+    assertFalse(policy.isOutdatedVersion(currentCode = 8, currentName = "0.2.8"))
   }
 
   @Test
@@ -44,8 +44,8 @@ class ExampleUnitTest {
     )
 
     // Client with versionCode 3 is below minRequiredVersionCode 5
-    assertTrue(policy.isTwoOrMoreVersionsBehind(currentCode = 3, currentName = "0.1.3"))
-    assertFalse(policy.isTwoOrMoreVersionsBehind(currentCode = 5, currentName = "0.1.5"))
+    assertTrue(policy.isOutdatedVersion(currentCode = 3, currentName = "0.1.3"))
+    assertFalse(policy.isOutdatedVersion(currentCode = 5, currentName = "0.1.5"))
   }
 
   @Test

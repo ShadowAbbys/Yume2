@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ForumPost
+import com.example.data.local.ProfileSearchMatcher
 import com.example.data.local.UserProfileModel
 import com.example.data.preferences.ApiConfig
 import com.example.data.remote.FirestoreSyncManager
@@ -82,7 +83,7 @@ import kotlinx.coroutines.delay
 
 private enum class QuickSearchFilter(val label: String, val icon: ImageVector?) {
     ALL("Todo", null),
-    PEOPLE("Personas", Icons.Rounded.Person),
+    PEOPLE("Perfiles", Icons.Rounded.Person),
     AI_QUOTES("Con IA", Icons.Rounded.AutoAwesome),
     MEDIA("Con foto", Icons.Rounded.Image),
     POPULAR("Populares", Icons.Rounded.LocalFireDepartment)
@@ -114,7 +115,7 @@ fun ForumQuickSearchSheet(
 
     var query by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(QuickSearchFilter.ALL) }
-    var searchedProfiles by remember { mutableStateOf<List<UserProfileModel>>(emptyList()) }
+    var directoryProfiles by remember { mutableStateOf<List<UserProfileModel>>(emptyList()) }
     var isSearchingUsers by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
@@ -122,25 +123,45 @@ fun ForumQuickSearchSheet(
         runCatching { focusRequester.requestFocus() }
     }
 
-    LaunchedEffect(query, currentUserId, authorProfiles) {
-        val clean = query.trim()
+    LaunchedEffect(currentUserId) {
         if (currentUserId.isNotBlank()) {
             isSearchingUsers = true
-            delay(180L)
-            searchedProfiles = FirestoreSyncManager.searchProfilesByQuery(context, clean, limit = 20)
+            directoryProfiles = FirestoreSyncManager.fetchAllSearchableProfiles(context)
             isSearchingUsers = false
         } else {
-            val localKnown = authorProfiles.values.toList()
-            searchedProfiles = if (clean.isBlank()) {
-                localKnown.take(12)
-            } else {
-                val needle = clean.removePrefix("@")
-                localKnown.filter {
-                    it.displayName.contains(needle, ignoreCase = true) ||
-                        it.username.contains(needle, ignoreCase = true)
-                }
-            }
+            directoryProfiles = emptyList()
+            isSearchingUsers = false
         }
+    }
+
+    val mergedProfiles = remember(
+        directoryProfiles,
+        authorProfiles,
+        posts,
+        currentUserId,
+        currentConfig.userName,
+        currentConfig.userUsername,
+        currentConfig.userAvatarPath,
+        currentConfig.isDeveloperMode
+    ) {
+        ProfileSearchMatcher.mergeKnownProfiles(
+            directoryProfiles = directoryProfiles,
+            authorProfiles = authorProfiles,
+            posts = posts,
+            currentUserId = currentUserId,
+            currentUserName = currentConfig.userName,
+            currentUserUsername = currentConfig.userUsername,
+            currentUserAvatar = currentConfig.userAvatarPath,
+            isCurrentUserDeveloper = currentConfig.isDeveloperMode
+        )
+    }
+
+    val searchedProfiles = remember(mergedProfiles, query) {
+        ProfileSearchMatcher.filterAndSort(
+            profiles = mergedProfiles,
+            rawQuery = query,
+            limit = 30
+        )
     }
 
     val matchingPosts = remember(posts, query, selectedFilter, authorProfiles, currentUserId, currentConfig) {
@@ -208,7 +229,7 @@ fun ForumQuickSearchSheet(
                     onValueChange = { query = it },
                     placeholder = {
                         Text(
-                            text = "Buscar personas, @usuarios o temas...",
+                            text = "Buscar perfiles (@usuario o nombre) o temas...",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -376,7 +397,7 @@ fun ForumQuickSearchSheet(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Text(
-                                text = "Buscando personas...",
+                                text = "Buscando perfiles...",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -384,18 +405,42 @@ fun ForumQuickSearchSheet(
                     }
                 } else if (visibleUsers.isNotEmpty()) {
                     item(key = "people_section_header") {
-                        Text(
-                            text = if (query.isBlank()) "Personas sugeridas" else "Personas (${visibleUsers.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp)
+                        ) {
+                            Text(
+                                text = if (query.isBlank()) "Perfiles sugeridos" else "Perfiles (${visibleUsers.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            if (query.isNotBlank() && selectedFilter == QuickSearchFilter.ALL && visibleUsers.size > 5) {
+                                Text(
+                                    text = "Ver todos",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { selectedFilter = QuickSearchFilter.PEOPLE }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                     }
 
-                    if (selectedFilter == QuickSearchFilter.PEOPLE) {
-                        items(visibleUsers, key = { "person_row_${it.userId}" }) { user ->
-                            QuickSearchUserRow(
+                    if (selectedFilter == QuickSearchFilter.PEOPLE || query.isNotBlank()) {
+                        val rowsToShow = if (selectedFilter == QuickSearchFilter.PEOPLE) {
+                            visibleUsers
+                        } else {
+                            visibleUsers.take(5)
+                        }
+                        items(rowsToShow, key = { "person_row_${it.userId}" }) { user ->
+                            ForumProfileSearchRow(
                                 user = user,
                                 isSelf = user.userId == currentUserId && currentUserId.isNotBlank(),
                                 isFollowing = followingIds.contains(user.userId),
@@ -569,16 +614,29 @@ private fun QuickSearchUserCard(
                 userName = user.displayName,
                 size = 48.dp
             )
-            Text(
-                text = user.displayName,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (user.username.isNotBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
-                    text = "@${user.username.removePrefix("@")}",
+                    text = user.displayName,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (user.isDeveloper) {
+                    DeveloperVerifiedBadge(
+                        displayName = user.displayName,
+                        iconSize = 15.dp
+                    )
+                }
+            }
+            val cardHandle = user.effectiveHandle()
+            if (cardHandle.isNotBlank()) {
+                Text(
+                    text = "@$cardHandle",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -622,20 +680,23 @@ private fun QuickSearchUserCard(
 }
 
 @Composable
-private fun QuickSearchUserRow(
+fun ForumProfileSearchRow(
     user: UserProfileModel,
     isSelf: Boolean,
     isFollowing: Boolean,
     onOpenProfile: () -> Unit,
-    onToggleFollow: () -> Unit
+    onToggleFollow: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val handle = user.effectiveHandle()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onOpenProfile)
             .padding(horizontal = 16.dp, vertical = 10.dp)
+            .testTag("profile_search_row_${user.userId}")
     ) {
         UserAvatar(
             avatarPath = user.photoUrl,
@@ -644,17 +705,29 @@ private fun QuickSearchUserRow(
             size = 44.dp
         )
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = user.displayName,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = user.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (user.isDeveloper) {
+                    DeveloperVerifiedBadge(
+                        displayName = user.displayName,
+                        iconSize = 16.dp
+                    )
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (user.username.isNotBlank()) {
+                if (handle.isNotBlank()) {
                     Text(
-                        text = "@${user.username.removePrefix("@")}",
+                        text = "@$handle",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
@@ -673,7 +746,8 @@ private fun QuickSearchUserRow(
                 OutlinedButton(
                     onClick = onToggleFollow,
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Text("Siguiendo", style = MaterialTheme.typography.labelMedium)
                 }
@@ -681,7 +755,8 @@ private fun QuickSearchUserRow(
                 Button(
                     onClick = onToggleFollow,
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.minimumInteractiveComponentSize()
                 ) {
                     Text("Seguir", style = MaterialTheme.typography.labelMedium)
                 }

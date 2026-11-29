@@ -9,42 +9,46 @@ import org.junit.Test
 class AppVersionPolicyTest {
 
     @Test
-    fun `isTwoOrMoreVersionsBehind detects clients 2 versions behind by semantic version name`() {
+    fun `isOutdatedVersion detects any client older than latestVersionName or latestVersionCode`() {
         val policy = AppVersionPolicy(
             minRequiredVersionCode = 1L,
-            latestVersionCode = 4L,
+            latestVersionCode = 8L,
             minRequiredVersionName = "0.1.0",
-            latestVersionName = "0.1.4",
+            latestVersionName = "0.2.8",
             patreonUrl = "https://www.patreon.com/c/yumechat"
         )
 
-        // 2 versions behind (0.1.2 vs 0.1.4) -> blocked
-        assertTrue(policy.isTwoOrMoreVersionsBehind(currentCode = 2, currentName = "0.1.2"))
+        // 1 version behind by semantic version name (0.2.7 vs 0.2.8) -> blocked
+        assertTrue(policy.isOutdatedVersion(currentCode = 8, currentName = "0.2.7"))
 
-        // 3 versions behind (0.1.1 vs 0.1.4) -> blocked
-        assertTrue(policy.isTwoOrMoreVersionsBehind(currentCode = 1, currentName = "0.1.1"))
+        // 1 version behind by version code (7 vs 8) -> blocked
+        assertTrue(policy.isOutdatedVersion(currentCode = 7, currentName = "0.2.8"))
 
-        // Only 1 version behind (0.1.3 vs 0.1.4) -> not blocked
-        assertFalse(policy.isTwoOrMoreVersionsBehind(currentCode = 3, currentName = "0.1.3"))
+        // Multiple versions behind (0.1.1 vs 0.2.8) -> blocked
+        assertTrue(policy.isOutdatedVersion(currentCode = 1, currentName = "0.1.1"))
 
-        // Up to date (0.1.4 vs 0.1.4) -> not blocked
-        assertFalse(policy.isTwoOrMoreVersionsBehind(currentCode = 4, currentName = "0.1.4"))
+        // Up to date (0.2.8, code 8) -> allowed
+        assertFalse(policy.isOutdatedVersion(currentCode = 8, currentName = "0.2.8"))
+
+        // Compatibility wrapper matches isOutdatedVersion
+        assertTrue(policy.isTwoOrMoreVersionsBehind(currentCode = 7, currentName = "0.2.7"))
+        assertFalse(policy.isTwoOrMoreVersionsBehind(currentCode = 8, currentName = "0.2.8"))
     }
 
     @Test
-    fun `isTwoOrMoreVersionsBehind detects clients below minRequiredVersionCode`() {
+    fun `isOutdatedVersion detects clients below minRequiredVersionCode`() {
         val policy = AppVersionPolicy(
             minRequiredVersionCode = 5L,
-            latestVersionCode = 6L,
-            minRequiredVersionName = "0.1.5",
-            latestVersionName = "0.1.6"
+            latestVersionCode = 5L,
+            minRequiredVersionName = "0.2.5",
+            latestVersionName = "0.2.5"
         )
 
         // Current code 4 is below min required 5 -> blocked
-        assertTrue(policy.isTwoOrMoreVersionsBehind(currentCode = 4, currentName = "0.1.5"))
+        assertTrue(policy.isOutdatedVersion(currentCode = 4, currentName = "0.2.5"))
 
-        // Current code 5 meets min required -> not blocked
-        assertFalse(policy.isTwoOrMoreVersionsBehind(currentCode = 5, currentName = "0.1.5"))
+        // Current code 5 meets min required and latest -> allowed
+        assertFalse(policy.isOutdatedVersion(currentCode = 5, currentName = "0.2.5"))
     }
 
     @Test

@@ -206,7 +206,7 @@ object DefaultAiProfiles {
             } else {
                 append(" Esta llamada está integrada en tiempo real con tu chat: mantén la continuidad natural de la conversación escrita mientras hablas.")
             }
-            append(RelationshipStatsLogic.buildStatsSystemDirective(profile))
+            append(RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys))
         }
     }
 }
@@ -251,7 +251,10 @@ class ChatRepository(
         return cal.timeInMillis
     }
 
-    private suspend fun buildCalendarAndBondPromptSuffix(profile: AiProfileEntity): String {
+    private suspend fun buildCalendarAndBondPromptSuffix(
+        profile: AiProfileEntity,
+        deliveredMilestoneKeys: Set<String> = emptySet()
+    ): String {
         val today = todayDateKey()
         val recentEvents = chatDao.getCalendarEventsForPersonaOnce(profile.id).take(5)
         val bondLabel = when (profile.relationshipStage) {
@@ -267,7 +270,7 @@ class ChatRepository(
                 append(".")
             }
             append(" Si hoy ocurre algo verdaderamente especial, una promesa o un momento importante que quieras recordar en el calendario, puedes añadir al final de tu respuesta la etiqueta exacta [RECUERDO: Título breve | Lo que deseas recordar hoy] (y si su relación claramente evoluciona, [VINCULO: conocidos|amigos|algo_mas]). No menciones estas etiquetas en tu diálogo.")
-            append(RelationshipStatsLogic.buildStatsSystemDirective(profile))
+            append(RelationshipStatsLogic.buildStatsSystemDirective(profile, deliveredMilestoneKeys))
         }
     }
 
@@ -690,6 +693,7 @@ class ChatRepository(
         }
         chatDao.deleteSingleConversationsForPersona(profileId)
         chatDao.deleteAiProfileById(profileId)
+        configStore.clearMilestonePromptsForPersona(profileId)
     }
 
     suspend fun deleteCustomAiProfile(profileId: String) {
@@ -846,9 +850,13 @@ class ChatRepository(
 
         val history = chatDao.getMessagesOnce(conversationId)
         val profile = getProfileOrDefault(conversation.personaId)
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = profile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val fullSystemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            buildCalendarAndBondPromptSuffix(profile)
+            buildCalendarAndBondPromptSuffix(profile, config.deliveredMilestonePromptKeys)
         val replyResult = aiChatService.generateReply(
             config = config,
             systemPrompt = fullSystemPrompt,
@@ -867,6 +875,9 @@ class ChatRepository(
                     persistBaseEffects = !conversation.isOfflineOnly
                 )
                 val reply = outcome.cleanedText
+                if (pendingMilestone != null && reply.isNotBlank()) {
+                    configStore.markMilestonePromptDelivered(profile.id, pendingMilestone.percent)
+                }
                 val replyTime = System.currentTimeMillis()
                 chatDao.insertMessage(
                     MessageEntity(
@@ -1016,12 +1027,16 @@ class ChatRepository(
             )
         }
 
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = targetProfile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val systemPrompt = DefaultAiProfiles.buildGroupSystemPrompt(
             targetProfile = targetProfile,
             groupTitle = conversation.title,
             participants = participants
         ) + DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(targetProfile)
+            RelationshipStatsLogic.buildStatsSystemDirective(targetProfile, config.deliveredMilestonePromptKeys)
 
         val lastUserMsg = rawHistory.lastOrNull { it.role == MessageRole.USER }
         val lastUserText = lastUserMsg?.content.orEmpty()
@@ -1045,6 +1060,9 @@ class ChatRepository(
                     persistBaseEffects = !conversation.isOfflineOnly
                 )
                 val reply = outcome.cleanedText
+                if (pendingMilestone != null && reply.isNotBlank()) {
+                    configStore.markMilestonePromptDelivered(targetProfile.id, pendingMilestone.percent)
+                }
                 val replyTime = System.currentTimeMillis()
                 chatDao.insertMessage(
                     MessageEntity(
@@ -1111,9 +1129,13 @@ class ChatRepository(
         if (cleanHistory.none { it.role == MessageRole.USER }) return Result.success(Unit)
 
         val profile = getProfileOrDefault(conversation.personaId)
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = profile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val fullSystemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            buildCalendarAndBondPromptSuffix(profile)
+            buildCalendarAndBondPromptSuffix(profile, config.deliveredMilestonePromptKeys)
         val lastUserMsg = cleanHistory.lastOrNull { it.role == MessageRole.USER }
         val lastUserText = lastUserMsg?.content.orEmpty()
         val replyResult = aiChatService.generateReply(
@@ -1132,6 +1154,9 @@ class ChatRepository(
                     persistBaseEffects = !conversation.isOfflineOnly
                 )
                 val reply = outcome.cleanedText
+                if (pendingMilestone != null && reply.isNotBlank()) {
+                    configStore.markMilestonePromptDelivered(profile.id, pendingMilestone.percent)
+                }
                 val replyTime = System.currentTimeMillis()
                 chatDao.insertMessage(
                     MessageEntity(
@@ -1374,9 +1399,13 @@ class ChatRepository(
     ): Result<Pair<String, String>> {
         val config = configStore.configFlow.first()
         val profile = getProfileOrDefault(personaId)
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = profile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile)
+            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
         val lastUserText = history.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
         return aiChatService.generateReply(
             config = config,
@@ -1389,6 +1418,9 @@ class ChatRepository(
                 rawReply = rawReply,
                 persistBaseEffects = false
             )
+            if (pendingMilestone != null && clean.isNotBlank()) {
+                configStore.markMilestonePromptDelivered(profile.id, pendingMilestone.percent)
+            }
             clean to config.model
         }
     }
@@ -1495,12 +1527,16 @@ class ChatRepository(
             )
         }
 
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = targetProfile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val systemPrompt = DefaultAiProfiles.buildGroupSystemPrompt(
             targetProfile = targetProfile,
             groupTitle = conversation.title,
             participants = participants
         ) + DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(targetProfile)
+            RelationshipStatsLogic.buildStatsSystemDirective(targetProfile, config.deliveredMilestonePromptKeys)
 
         val lastUserText = validHistory.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
         return aiChatService.generateReply(
@@ -1514,6 +1550,9 @@ class ChatRepository(
                 rawReply = rawReply,
                 persistBaseEffects = false
             )
+            if (pendingMilestone != null && clean.isNotBlank()) {
+                configStore.markMilestonePromptDelivered(targetProfile.id, pendingMilestone.percent)
+            }
             clean to config.model
         }
     }
@@ -2038,6 +2077,10 @@ class ChatRepository(
     ): Result<CallTurnOutput> {
         val config = configStore.configFlow.first()
         val profile = getProfileOrDefault(personaId)
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = profile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val doNotSaveOffline = config.isOfflineNano &&
             config.offlineChatStorageMode == OfflineChatStorageMode.DO_NOT_SAVE
         val separateOffline = config.isOfflineNano &&
@@ -2087,6 +2130,9 @@ class ChatRepository(
                     rawReply = rawReply.trim(),
                     persistBaseEffects = !doNotSaveOffline && !separateOffline
                 )
+                if (pendingMilestone != null && cleanReply.isNotBlank()) {
+                    configStore.markMilestonePromptDelivered(profile.id, pendingMilestone.percent)
+                }
                 CallTurnOutput(aiReply = cleanReply, resolvedConversationId = null)
             }
         }
@@ -2156,6 +2202,9 @@ class ChatRepository(
                 userMessageId = insertedUserMessageId,
                 persistBaseEffects = !separateOffline
             )
+            if (pendingMilestone != null && reply.isNotBlank()) {
+                configStore.markMilestonePromptDelivered(profile.id, pendingMilestone.percent)
+            }
             val replyTime = System.currentTimeMillis()
             chatDao.insertMessage(
                 MessageEntity(
@@ -2192,6 +2241,7 @@ class ChatRepository(
             relationshipProgress = 10,
             stage = RelationshipStage.ACQUAINTANCES
         )
+        configStore.clearMilestonePromptsForPersona(personaId)
     }
 
     suspend fun updateAiDeveloperConsole(
@@ -2221,6 +2271,7 @@ class ChatRepository(
             personality = personality.trim(),
             behaviorInstructions = behaviorInstructions.trim()
         )
+        configStore.syncMilestonePromptsWithProgress(personaId, safeProgress)
     }
 
     suspend fun saveCalendarEvent(
@@ -2440,11 +2491,17 @@ class ChatRepository(
             latestVersionName = versionName
         )
 
-        val isBehindByRemoteConfig = policy.isTwoOrMoreVersionsBehind(versionCode, versionName)
-        val isBehindByLocalHistory = prevCode > versionCode && (prevCode - versionCode >= 2)
+        val isBehindByRemoteConfig = policy.isOutdatedVersion(versionCode, versionName)
+        val hasRecordedNewerLocalVersion = prevCode > versionCode ||
+            (current.lastKnownVersionName.isNotBlank() &&
+                AppVersionPolicy.isSemanticVersionOlder(versionName, current.lastKnownVersionName))
 
-        if (isBehindByRemoteConfig || isBehindByLocalHistory) {
-            val targetLatest = policy.latestVersionName.ifBlank { versionName }
+        if (isBehindByRemoteConfig || hasRecordedNewerLocalVersion) {
+            val targetLatest = when {
+                isBehindByRemoteConfig && policy.latestVersionName.isNotBlank() -> policy.latestVersionName
+                hasRecordedNewerLocalVersion && current.lastKnownVersionName.isNotBlank() -> current.lastKnownVersionName
+                else -> versionName
+            }
             return AppUpdateResult(
                 status = AppUpdateStatus.FORCE_UPDATE_REQUIRED,
                 previousVersionName = prevName,
@@ -2465,7 +2522,7 @@ class ChatRepository(
             )
         }
 
-        if (versionCode > prevCode) {
+        if (versionCode > prevCode || AppVersionPolicy.isSemanticVersionOlder(prevName, versionName)) {
             configStore.recordCurrentAppVersion(versionCode, versionName)
             return AppUpdateResult(
                 status = AppUpdateStatus.NOTICE,
@@ -2872,9 +2929,13 @@ class ChatRepository(
         }
 
         val profile = getProfileOrDefault(conversation.personaId)
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = profile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile)
+            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
 
         val rawResult = aiChatService.generateVisualNovelBeatRaw(
             config = config,
@@ -2901,6 +2962,9 @@ class ChatRepository(
                     characterName = profile.displayName(),
                     defaultLocation = "Capítulo 1 · Inicio"
                 )
+                if (pendingMilestone != null && beat.narration.isNotBlank()) {
+                    configStore.markMilestonePromptDelivered(profile.id, pendingMilestone.percent)
+                }
                 val replyTime = System.currentTimeMillis()
                 chatDao.insertMessage(
                     MessageEntity(
@@ -2972,9 +3036,13 @@ class ChatRepository(
         val history = chatDao.getMessagesOnce(conversationId)
             .filter { it.role == MessageRole.USER || it.role == MessageRole.ASSISTANT }
         val profile = getProfileOrDefault(conversation.personaId)
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = profile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile)
+            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
 
         val rawResult = aiChatService.generateVisualNovelBeatRaw(
             config = config,
@@ -3001,6 +3069,9 @@ class ChatRepository(
                     cleanedRaw = cleanedRaw,
                     characterName = profile.displayName()
                 )
+                if (pendingMilestone != null && beat.narration.isNotBlank()) {
+                    configStore.markMilestonePromptDelivered(profile.id, pendingMilestone.percent)
+                }
                 val replyTime = System.currentTimeMillis()
                 chatDao.insertMessage(
                     MessageEntity(
@@ -3056,9 +3127,13 @@ class ChatRepository(
             ?: return Result.failure(IllegalStateException("Novela no encontrada."))
         val config = configStore.configFlow.first()
         val profile = getProfileOrDefault(conversation.personaId)
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = profile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile)
+            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
 
         val rawResult = aiChatService.generateVisualNovelBeatRaw(
             config = config,
@@ -3085,6 +3160,9 @@ class ChatRepository(
                     cleanedRaw = cleanedRaw,
                     characterName = profile.displayName()
                 )
+                if (pendingMilestone != null && beat.narration.isNotBlank()) {
+                    configStore.markMilestonePromptDelivered(profile.id, pendingMilestone.percent)
+                }
                 val replyTime = System.currentTimeMillis()
                 chatDao.insertMessage(
                     MessageEntity(
@@ -3129,9 +3207,13 @@ class ChatRepository(
     ): Result<Triple<AiChatService.GeneratedVisualNovelBeat, String, String>> {
         val config = configStore.configFlow.first()
         val profile = getProfileOrDefault(personaId)
+        val pendingMilestone = RelationshipStatsLogic.pendingMilestonePrompt(
+            profile = profile,
+            deliveredMilestoneKeys = config.deliveredMilestonePromptKeys
+        )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile)
+            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
         return aiChatService.generateVisualNovelBeatRaw(
             config = config,
             characterSystemPrompt = systemPrompt,
@@ -3154,6 +3236,9 @@ class ChatRepository(
                 characterName = profile.displayName(),
                 defaultLocation = if (isOpeningScene) "Capítulo 1 · Inicio" else "Escena actual"
             )
+            if (pendingMilestone != null && beat.narration.isNotBlank()) {
+                configStore.markMilestonePromptDelivered(profile.id, pendingMilestone.percent)
+            }
             Triple(beat, VisualNovelJsonCodec.encodeChoices(beat.choices), config.model)
         }
     }

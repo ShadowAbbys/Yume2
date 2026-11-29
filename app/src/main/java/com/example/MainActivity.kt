@@ -165,6 +165,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            if (com.google.firebase.FirebaseApp.getApps(this).isEmpty()) {
+                com.google.firebase.FirebaseApp.initializeApp(this)
+            }
+        } catch (e: Exception) {
+            // Ignore if google-services.json missing/placeholder
+        }
         pendingNotificationConversationId.value = extractNotificationConversationId(intent)
         pendingOpenForumNotifications.value = extractForumNotificationId(intent)
         enableEdgeToEdge()
@@ -263,6 +270,7 @@ private fun NexoApp(
     val connectionTestState by viewModel.connectionTestState.collectAsStateWithLifecycle()
     val isAiEditorOpen by viewModel.isAiEditorOpen.collectAsStateWithLifecycle()
     val editingAiProfile by viewModel.editingAiProfile.collectAsStateWithLifecycle()
+    val aiEditorDrafts by viewModel.aiEditorDrafts.collectAsStateWithLifecycle()
     val isGroupEditorOpen by viewModel.isGroupEditorOpen.collectAsStateWithLifecycle()
     val editingGroupConversation by viewModel.editingGroupConversation.collectAsStateWithLifecycle()
     val pendingCallTarget by viewModel.pendingCallTarget.collectAsStateWithLifecycle()
@@ -1336,6 +1344,7 @@ private fun NexoApp(
                 if (targetId == null) emptyList()
                 else allMacros.filter { it.appliesToPersona(targetId) }
             }
+            val editorDraftKey = com.example.data.local.AiProfileDraft.keyFor(editingAiProfile?.id)
             AiCustomizationSheet(
                 initialProfile = editingAiProfile,
                 macrosForProfile = macrosForEditingProfile,
@@ -1381,7 +1390,10 @@ private fun NexoApp(
                         }
                     )
                 },
-                onDeleteProfile = viewModel::deleteCustomAiProfile
+                onDeleteProfile = { profileId -> viewModel.deleteAiProfile(profileId) },
+                savedDraft = aiEditorDrafts[editorDraftKey],
+                onSaveDraft = viewModel::saveAiEditorDraft,
+                onClearDraft = viewModel::clearAiEditorDraft
             )
         }
 
@@ -1574,7 +1586,7 @@ private fun NexoApp(
         if (isForceUpdateRequired) {
             val uriHandler = LocalUriHandler.current
             val currentVer = forcedUpdateVersions?.first ?: BuildConfig.VERSION_NAME
-            val requiredVer = forcedUpdateVersions?.second ?: "0.1.4"
+            val requiredVer = forcedUpdateVersions?.second?.ifBlank { BuildConfig.VERSION_NAME } ?: BuildConfig.VERSION_NAME
             val targetPatreon = forceUpdatePatreonUrl
 
             BackHandler(enabled = true) {
@@ -2031,12 +2043,14 @@ private fun HomeScaffold(
                     }
                     val allMacros by viewModel.allMacros.collectAsStateWithLifecycle()
                     val macroCategories by viewModel.macroCategories.collectAsStateWithLifecycle()
+                    val aiEditorDrafts by viewModel.aiEditorDrafts.collectAsStateWithLifecycle()
                     AssistantsScreen(
                         profiles = aiProfiles,
                         existingChatPersonaIds = existingChatPersonaIds,
                         mutualFriendsCount = mutualFriends.size,
                         allMacros = allMacros,
                         macroCategories = macroCategories,
+                        draftKeys = aiEditorDrafts.keys,
                         onCreateNewAi = { viewModel.openAiEditor(null) },
                         onCreateGroup = onCreateGroupClick,
                         onEditProfile = { profile -> viewModel.openAiEditor(profile) },

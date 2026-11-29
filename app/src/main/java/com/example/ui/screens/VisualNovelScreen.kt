@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -840,24 +841,45 @@ fun VisualNovelScreen(
     if (showRestartConfirm) {
         AlertDialog(
             onDismissRequest = { showRestartConfirm = false },
+            modifier = Modifier.testTag("vn_restart_confirm_dialog"),
+            icon = {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            },
             title = { Text(stringResource(R.string.vn_restart_confirm_title)) },
             text = { Text(stringResource(R.string.vn_restart_confirm_body)) },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         showRestartConfirm = false
                         onRestartNovel()
                     },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
                     modifier = Modifier.testTag("vn_confirm_restart_button")
                 ) {
-                    Text(
-                        text = stringResource(R.string.vn_restart_action),
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Text(text = stringResource(R.string.vn_restart_action))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRestartConfirm = false }) {
+                TextButton(
+                    onClick = { showRestartConfirm = false },
+                    modifier = Modifier.testTag("vn_cancel_restart_button")
+                ) {
                     Text(stringResource(R.string.cancel))
                 }
             }

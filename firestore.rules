@@ -268,7 +268,7 @@ service cloud.firestore {
           'macroOnboardingShown', 'betaWelcomeShown', 'appTutorialShown',
           'chatReminderEnabled', 'chatReminderIntervalHours',
           'offlineChatStorageMode', 'appLanguage',
-          'deletedBuiltInPersonaIds', 'customMacroCategories',
+          'deletedBuiltInPersonaIds', 'customMacroCategories', 'unlockedAchievements',
           'updatedAt', 'cloudUpdatedAt'
         ])
         && data.userName is string && data.userName.size() <= 120
@@ -281,7 +281,8 @@ service cloud.firestore {
         && (!('userSpriteDnaJson' in data) || (data.userSpriteDnaJson is string && data.userSpriteDnaJson.size() <= 20000))
         && (!('chatWallpaperDataUri' in data) || (data.chatWallpaperDataUri is string && data.chatWallpaperDataUri.size() <= 420000))
         && (!('deletedBuiltInPersonaIds' in data) || (data.deletedBuiltInPersonaIds is list && data.deletedBuiltInPersonaIds.size() <= 50))
-        && (!('customMacroCategories' in data) || (data.customMacroCategories is list && data.customMacroCategories.size() <= 100));
+        && (!('customMacroCategories' in data) || (data.customMacroCategories is list && data.customMacroCategories.size() <= 100))
+        && isOptStrList(data, 'unlockedAchievements', 20);
     }
 
     function isValidPublicProfile(data) {
@@ -289,7 +290,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'userId', 'displayName', 'username', 'email', 'photoUrl', 'bannerPath',
           'aboutForAi', 'followersList', 'followingList', 'followersCount',
-          'followingCount', 'updatedAt'
+          'followingCount', 'isDeveloper', 'unlockedAchievements', 'updatedAt'
         ])
         && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -302,6 +303,8 @@ service cloud.firestore {
         && isOptStrList(data, 'followingList', 5000)
         && isOptInt(data, 'followersCount')
         && isOptInt(data, 'followingCount')
+        && isOptBool(data, 'isDeveloper')
+        && isOptStrList(data, 'unlockedAchievements', 20)
         && isOptInt(data, 'updatedAt');
     }
 
@@ -450,6 +453,8 @@ service cloud.firestore {
             && incoming().followersList.size() == 1
             && request.auth.uid in incoming().followersList
             && incoming().followersCount == 1
+            && (!('isDeveloper' in incoming()) || incoming().isDeveloper == false)
+            && (!('unlockedAchievements' in incoming()) || incoming().unlockedAchievements.size() == 0)
           )
         );
       allow update: if isAuthenticated()

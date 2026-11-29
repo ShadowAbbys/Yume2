@@ -1,9 +1,12 @@
 package com.example.ui.components
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HistoryEdu
 import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -57,14 +61,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,7 +87,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.AiMacroDraftPayload
 import com.example.data.local.AiMacroEntity
+import com.example.data.local.AiProfileDraft
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.AvatarPreset
 import com.example.data.local.MacroCategory
@@ -91,6 +100,7 @@ import com.example.ui.theme.NexoThemeTokens
 import com.example.ui.viewmodel.ChatViewModel
 import com.example.voice.VoiceBank
 import com.example.voice.VoiceCallEngine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val PersonalityPresets = listOf(
@@ -181,7 +191,10 @@ fun AiCustomizationSheet(
         voicePrompt: String,
         pendingMacros: List<ChatViewModel.PendingMacroDraft>
     ) -> Unit,
-    onDeleteProfile: (String) -> Unit
+    onDeleteProfile: (String) -> Unit,
+    savedDraft: AiProfileDraft? = null,
+    onSaveDraft: (AiProfileDraft) -> Unit = {},
+    onClearDraft: (String) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = NexoThemeTokens.colors
@@ -189,38 +202,46 @@ fun AiCustomizationSheet(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    var name by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.name ?: "")
+    val draftKey = AiProfileDraft.keyFor(initialProfile?.id)
+    val baseline = remember(initialProfile) { AiProfileDraft.baseline(initialProfile) }
+    val activeRestoredDraft = remember(draftKey, initialProfile) {
+        savedDraft?.takeIf { it.hasChangesComparedTo(initialProfile) }
     }
-    var tagline by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.tagline ?: "")
+    var isDraftRestoredBannerVisible by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft != null)
     }
-    var appearance by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.appearance ?: "")
+    val suppressDraftSaveOnDisposeState = remember(draftKey) { mutableStateOf(false) }
+    var suppressDraftSaveOnDispose by suppressDraftSaveOnDisposeState
+
+    var name by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.name ?: baseline.name)
     }
-    var personality by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.personality ?: "Cercana, clara y amable.")
+    var tagline by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.tagline ?: baseline.tagline)
     }
-    var behaviorInstructions by remember(initialProfile?.id) {
-        mutableStateOf(
-            initialProfile?.behaviorInstructions
-                ?: "Responde de forma natural y bien estructurada."
-        )
+    var appearance by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.appearance ?: baseline.appearance)
     }
-    var responseStyle by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.responseStyle ?: ResponseStyle.BALANCED)
+    var personality by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.personality ?: baseline.personality)
     }
-    var openingPrompt by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.openingPrompt ?: "")
+    var behaviorInstructions by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.behaviorInstructions ?: baseline.behaviorInstructions)
     }
-    var voiceMode by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.voiceMode ?: VoiceConfigMode.BANK)
+    var responseStyle by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.responseStyle ?: baseline.responseStyle)
     }
-    var voicePresetId by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.voicePresetId ?: "sweet_soft")
+    var openingPrompt by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.openingPrompt ?: baseline.openingPrompt)
     }
-    var voicePrompt by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.voicePrompt ?: "")
+    var voiceMode by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.voiceMode ?: baseline.voiceMode)
+    }
+    var voicePresetId by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.voicePresetId ?: baseline.voicePresetId)
+    }
+    var voicePrompt by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.voicePrompt ?: baseline.voicePrompt)
     }
     val previewVoiceEngine = remember { VoiceCallEngine(context) }
     DisposableEffect(Unit) {
@@ -232,17 +253,31 @@ fun AiCustomizationSheet(
 
     var isSophisticating by remember { mutableStateOf(false) }
     var sophisticateError by remember { mutableStateOf<String?>(null) }
-    var avatarType by remember(initialProfile?.id) {
-        mutableStateOf(
-            initialProfile?.avatarType?.takeIf { it != AvatarPreset.PHOTO } ?: AvatarPreset.ORB
-        )
+    var avatarType by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.avatarType ?: baseline.avatarType)
     }
-    var avatarPath by remember(initialProfile?.id) {
-        mutableStateOf(initialProfile?.avatarPath)
+    var avatarPath by remember(draftKey) {
+        mutableStateOf(activeRestoredDraft?.avatarPath ?: baseline.avatarPath)
     }
 
-    val pendingDraftMacros = remember(initialProfile?.id) {
-        mutableStateListOf<ChatViewModel.PendingMacroDraft>()
+    val pendingDraftMacros = remember(draftKey) {
+        mutableStateListOf<ChatViewModel.PendingMacroDraft>().apply {
+            activeRestoredDraft?.pendingMacros?.forEach { macro ->
+                add(
+                    ChatViewModel.PendingMacroDraft(
+                        title = macro.title,
+                        targetPackage = macro.targetPackage,
+                        targetAppName = macro.targetAppName,
+                        triggerContext = macro.triggerContext,
+                        cooldownMinutes = macro.cooldownMinutes,
+                        isEnabled = macro.isEnabled,
+                        category = macro.category,
+                        allowReply = macro.allowReply,
+                        maxReplyTurns = macro.maxReplyTurns
+                    )
+                )
+            }
+        }
     }
     var showMacroEditor by remember { mutableStateOf(false) }
     var showGlobalMacroPicker by remember { mutableStateOf(false) }
@@ -278,9 +313,98 @@ fun AiCustomizationSheet(
     }
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val draftMacrosSnapshot = pendingDraftMacros.toList()
+    val currentDraftSnapshot = remember(
+        draftKey,
+        initialProfile?.id,
+        name,
+        tagline,
+        appearance,
+        personality,
+        behaviorInstructions,
+        responseStyle,
+        avatarType,
+        avatarPath,
+        openingPrompt,
+        voiceMode,
+        voicePresetId,
+        voicePrompt,
+        draftMacrosSnapshot
+    ) {
+        AiProfileDraft(
+            draftKey = draftKey,
+            targetProfileId = initialProfile?.id,
+            name = name,
+            tagline = tagline,
+            appearance = appearance,
+            personality = personality,
+            behaviorInstructions = behaviorInstructions,
+            responseStyle = responseStyle,
+            avatarType = avatarType,
+            avatarPath = avatarPath,
+            openingPrompt = openingPrompt,
+            voiceMode = voiceMode,
+            voicePresetId = voicePresetId,
+            voicePrompt = voicePrompt,
+            pendingMacros = draftMacrosSnapshot.map { m ->
+                AiMacroDraftPayload(
+                    title = m.title,
+                    targetPackage = m.targetPackage,
+                    targetAppName = m.targetAppName,
+                    triggerContext = m.triggerContext,
+                    cooldownMinutes = m.cooldownMinutes,
+                    isEnabled = m.isEnabled,
+                    category = m.category,
+                    allowReply = m.allowReply,
+                    maxReplyTurns = m.maxReplyTurns
+                )
+            },
+            savedAtMillis = System.currentTimeMillis()
+        )
+    }
+    val hasUnsavedChanges = remember(currentDraftSnapshot, initialProfile) {
+        currentDraftSnapshot.hasChangesComparedTo(initialProfile)
+    }
+    val latestDraftState by rememberUpdatedState(currentDraftSnapshot)
+    val latestHasChangesState by rememberUpdatedState(hasUnsavedChanges)
+    val draftSavedToastText = stringResource(R.string.ai_draft_saved_toast)
+
+    LaunchedEffect(draftKey, currentDraftSnapshot) {
+        delay(350L)
+        if (!suppressDraftSaveOnDisposeState.value) {
+            if (currentDraftSnapshot.hasChangesComparedTo(initialProfile)) {
+                onSaveDraft(currentDraftSnapshot.copy(savedAtMillis = System.currentTimeMillis()))
+            } else {
+                onClearDraft(draftKey)
+            }
+        }
+    }
+
+    DisposableEffect(draftKey) {
+        onDispose {
+            if (!suppressDraftSaveOnDisposeState.value) {
+                if (latestHasChangesState) {
+                    onSaveDraft(latestDraftState.copy(savedAtMillis = System.currentTimeMillis()))
+                } else {
+                    onClearDraft(draftKey)
+                }
+            }
+        }
+    }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            previewVoiceEngine.stopSpeaking()
+            if (latestHasChangesState) {
+                suppressDraftSaveOnDispose = true
+                onSaveDraft(latestDraftState.copy(savedAtMillis = System.currentTimeMillis()))
+                Toast.makeText(context, draftSavedToastText, Toast.LENGTH_SHORT).show()
+            } else {
+                suppressDraftSaveOnDispose = true
+                onClearDraft(draftKey)
+            }
+            onDismiss()
+        },
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -303,6 +427,101 @@ fun AiCustomizationSheet(
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
+
+            AnimatedVisibility(visible = isDraftRestoredBannerVisible) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai_draft_restored_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.HistoryEdu,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ai_draft_restored_title),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stringResource(R.string.ai_draft_restored_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                suppressDraftSaveOnDispose = false
+                                isDraftRestoredBannerVisible = false
+                                name = baseline.name
+                                tagline = baseline.tagline
+                                appearance = baseline.appearance
+                                personality = baseline.personality
+                                behaviorInstructions = baseline.behaviorInstructions
+                                responseStyle = baseline.responseStyle
+                                openingPrompt = baseline.openingPrompt
+                                voiceMode = baseline.voiceMode
+                                voicePresetId = baseline.voicePresetId
+                                voicePrompt = baseline.voicePrompt
+                                avatarType = baseline.avatarType
+                                avatarPath = baseline.avatarPath
+                                pendingDraftMacros.clear()
+                                onClearDraft(draftKey)
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("discard_ai_draft_button")
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ai_draft_discard_cta),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = hasUnsavedChanges && !isDraftRestoredBannerVisible) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.HistoryEdu,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.ai_draft_unsaved_hint),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
 
             // Avatar Preview + Zero-Permission Photo Picker + Presets
             Row(
@@ -1282,6 +1501,8 @@ fun AiCustomizationSheet(
             // Save & Optional Delete
             Button(
                 onClick = {
+                    suppressDraftSaveOnDispose = true
+                    onClearDraft(draftKey)
                     previewVoiceEngine.stopSpeaking()
                     onSave(
                         initialProfile?.id,
@@ -1352,6 +1573,8 @@ fun AiCustomizationSheet(
                 TextButton(
                     onClick = {
                         showDeleteConfirm = false
+                        suppressDraftSaveOnDispose = true
+                        onClearDraft(draftKey)
                         previewVoiceEngine.stopSpeaking()
                         onDeleteProfile(initialProfile.id)
                     },
