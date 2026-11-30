@@ -403,6 +403,9 @@ interface ChatDao {
     suspend fun insertMessages(messages: List<MessageEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMessagesReturningIds(messages: List<MessageEntity>): List<Long>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMacros(macros: List<AiMacroEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

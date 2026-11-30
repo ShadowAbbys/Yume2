@@ -4,8 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -59,6 +61,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -117,6 +120,7 @@ import com.example.ui.components.MandatoryAuthGate
 import com.example.ui.components.OfflineCompatibilityDialog
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.PreCallModeDialog
+import com.example.ui.components.StayInCharacterEasterEggDialog
 import com.example.ui.components.ThemeCustomizerSheet
 import com.example.ui.components.UserProfileSheet
 import com.example.ui.components.VisualNovelPickerDialog
@@ -290,6 +294,7 @@ private fun NexoApp(
     val isNovelPickerOpen by viewModel.isNovelPickerOpen.collectAsStateWithLifecycle()
     val showAppTutorial by viewModel.showAppTutorial.collectAsStateWithLifecycle()
     val firebaseUid by viewModel.firebaseUid.collectAsStateWithLifecycle()
+    val isGoogleSigningIn by viewModel.isGoogleSigningIn.collectAsStateWithLifecycle()
     val cloudSyncState by viewModel.cloudSyncState.collectAsStateWithLifecycle()
     val mutualFriends by viewModel.mutualFriends.collectAsStateWithLifecycle()
     val sharedChats by viewModel.sharedChats.collectAsStateWithLifecycle()
@@ -302,10 +307,11 @@ private fun NexoApp(
     val socialNotifications by viewModel.socialNotifications.collectAsStateWithLifecycle()
     val unreadSocialNotificationsCount by viewModel.unreadSocialNotificationsCount.collectAsStateWithLifecycle()
     val justAiEasterEgg by viewModel.justAiEasterEgg.collectAsStateWithLifecycle()
+    val stayInCharacterEasterEgg by viewModel.stayInCharacterEasterEgg.collectAsStateWithLifecycle()
     val mostUsedAiInfo by viewModel.mostUsedAiInfo.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val isAuthenticated = !firebaseUid.isNullOrBlank() || apiConfig.isDeveloperMode
+    val isAuthenticated = (!firebaseUid.isNullOrBlank() && !isGoogleSigningIn) || apiConfig.isDeveloperMode
     if (isConfigLoaded && !isAuthenticated) {
         val context = LocalContext.current
         MandatoryAuthGate(
@@ -338,8 +344,10 @@ private fun NexoApp(
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.onUserSessionActive()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.onUserSessionActive()
+                Lifecycle.Event.ON_STOP -> viewModel.flushCloudBackupOnBackground()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -417,6 +425,7 @@ private fun NexoApp(
                     apiConfig = apiConfig,
                     isOffline = isOffline,
                     nanoSupportState = nanoSupportState,
+                    cloudSyncState = cloudSyncState,
                     socialNotifications = socialNotifications,
                     unreadSocialNotificationsCount = unreadSocialNotificationsCount,
                     forumNotificationsTrigger = forumNotificationsTrigger,
@@ -817,6 +826,7 @@ private fun NexoApp(
                         apiConfig = apiConfig,
                         isOffline = isOffline,
                         nanoSupportState = nanoSupportState,
+                        cloudSyncState = cloudSyncState,
                         socialNotifications = socialNotifications,
                         unreadSocialNotificationsCount = unreadSocialNotificationsCount,
                         forumNotificationsTrigger = forumNotificationsTrigger,
@@ -1234,6 +1244,7 @@ private fun NexoApp(
                 mostUsedAiInfo = mostUsedAiInfo,
                 onRefreshMostUsedAi = viewModel::refreshMostUsedAiInfo,
                 onTriggerJustAiEasterEgg = viewModel::triggerJustAiEasterEggManually,
+                onTriggerStayInCharacterEasterEgg = viewModel::triggerStayInCharacterEasterEggManually,
                 onForceJustAiOnLaunchChange = viewModel::setForceJustAiOnLaunch,
                 onDisableDeveloperMode = { viewModel.setDeveloperMode(false) }
             )
@@ -1747,6 +1758,18 @@ private fun NexoApp(
                 onDismiss = viewModel::dismissJustAiEasterEgg
             )
         }
+
+        val activeStayInCharacter = stayInCharacterEasterEgg
+        if (
+            activeStayInCharacter != null &&
+            !isForceUpdateRequired &&
+            (activeStayInCharacter.isManual || (isConfigLoaded && apiConfig.betaWelcomeShown && apiConfig.appTutorialShown))
+        ) {
+            StayInCharacterEasterEggDialog(
+                triggerId = activeStayInCharacter.triggerId,
+                onDismiss = viewModel::dismissStayInCharacterEasterEgg
+            )
+        }
     }
 }
 
@@ -1773,6 +1796,7 @@ private fun HomeScaffold(
     apiConfig: com.example.data.preferences.ApiConfig,
     isOffline: Boolean,
     nanoSupportState: NanoSupportState,
+    cloudSyncState: com.example.data.remote.CloudSyncState,
     socialNotifications: List<SocialNotification>,
     unreadSocialNotificationsCount: Int,
     forumNotificationsTrigger: Int,
@@ -1979,6 +2003,8 @@ private fun HomeScaffold(
                         apiConfig = apiConfig,
                         isOffline = isOffline,
                         nanoSupportState = nanoSupportState,
+                        cloudSyncState = cloudSyncState,
+                        onRetryCloudSync = viewModel::syncCloudNow,
                         onSearchQueryChange = viewModel::updateSearchQuery,
                         onConversationClick = { convId -> onOpenConversation(convId, null) },
                         onFriendClick = onOpenFriendChat,
@@ -2044,6 +2070,34 @@ private fun HomeScaffold(
                     val allMacros by viewModel.allMacros.collectAsStateWithLifecycle()
                     val macroCategories by viewModel.macroCategories.collectAsStateWithLifecycle()
                     val aiEditorDrafts by viewModel.aiEditorDrafts.collectAsStateWithLifecycle()
+                    val context = LocalContext.current
+                    val aiTransferFeedback by viewModel.aiTransferFeedback.collectAsStateWithLifecycle()
+                    LaunchedEffect(aiTransferFeedback) {
+                        aiTransferFeedback?.let { msg ->
+                            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+                            viewModel.clearAiTransferFeedback()
+                        }
+                    }
+
+                    var pendingExportProfileId by remember { mutableStateOf<String?>(null) }
+                    val exportDocumentLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.CreateDocument("application/zip")
+                    ) { uri ->
+                        val profileId = pendingExportProfileId
+                        pendingExportProfileId = null
+                        if (uri != null && profileId != null) {
+                            viewModel.exportAiCharacterToUri(profileId, uri, null) { _, _ -> }
+                        }
+                    }
+
+                    val importDocumentLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.OpenDocument()
+                    ) { uri ->
+                        if (uri != null) {
+                            viewModel.importAiCharacter(uri) { _, _ -> }
+                        }
+                    }
+
                     AssistantsScreen(
                         profiles = aiProfiles,
                         existingChatPersonaIds = existingChatPersonaIds,
@@ -2055,6 +2109,26 @@ private fun HomeScaffold(
                         onCreateGroup = onCreateGroupClick,
                         onEditProfile = { profile -> viewModel.openAiEditor(profile) },
                         onDeleteProfile = { profile -> viewModel.deleteAiProfile(profile.id) },
+                        onExportProfile = { profile ->
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                                viewModel.exportAiCharacter(profile.id) { _, err ->
+                                    if (err != null) {
+                                        pendingExportProfileId = profile.id
+                                        exportDocumentLauncher.launch(
+                                            com.example.data.local.AiCharacterTransferManager.suggestedFileName(profile)
+                                        )
+                                    }
+                                }
+                            } else {
+                                pendingExportProfileId = profile.id
+                                exportDocumentLauncher.launch(
+                                    com.example.data.local.AiCharacterTransferManager.suggestedFileName(profile)
+                                )
+                            }
+                        },
+                        onImportProfile = {
+                            importDocumentLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*"))
+                        },
                         onStartChatWithProfile = onStartNewChat,
                         onCallProfile = { profile -> viewModel.requestCall(profile, null) },
                         onOpenMacroPermissions = viewModel::openMacroPermissionsDialog,

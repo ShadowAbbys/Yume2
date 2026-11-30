@@ -34,16 +34,19 @@ import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +80,7 @@ import com.example.data.local.ConversationEntity
 import com.example.data.local.SharedChatRoom
 import com.example.data.local.UserProfileModel
 import com.example.data.preferences.ApiConfig
+import com.example.data.remote.CloudSyncState
 import com.example.data.remote.NanoSupportState
 import com.example.data.repository.DefaultAiProfiles
 import com.example.ui.components.GroupAvatar
@@ -106,6 +110,8 @@ fun InboxScreen(
     apiConfig: ApiConfig,
     isOffline: Boolean = false,
     nanoSupportState: NanoSupportState = NanoSupportState.Checking,
+    cloudSyncState: CloudSyncState = CloudSyncState.Idle,
+    onRetryCloudSync: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onConversationClick: (Long) -> Unit,
     onFriendClick: (UserProfileModel) -> Unit = {},
@@ -505,6 +511,85 @@ fun InboxScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+        }
+
+        // Cloud Sync Feedback Banner (Syncing / Error with Retry)
+        val showCloudSyncBanner = !isOffline &&
+            myUid.isNotBlank() &&
+            (cloudSyncState is CloudSyncState.Syncing || cloudSyncState is CloudSyncState.Error)
+        AnimatedVisibility(visible = showCloudSyncBanner) {
+            val isError = cloudSyncState is CloudSyncState.Error
+            val bannerBg = if (isError) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f)
+            }
+            val bannerBorder = if (isError) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = bannerBg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
+                    .border(width = 1.dp, color = bannerBorder, shape = RoundedCornerShape(16.dp))
+                    .testTag("inbox_cloud_sync_banner")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    if (isError) {
+                        Icon(
+                            imageVector = Icons.Rounded.CloudOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = (cloudSyncState as CloudSyncState.Error).message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = onRetryCloudSync,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("inbox_cloud_sync_retry_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = stringResource(R.string.inbox_cloud_sync_retry),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = stringResource(R.string.inbox_cloud_syncing),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }

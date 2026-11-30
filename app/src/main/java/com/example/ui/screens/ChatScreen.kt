@@ -8,12 +8,17 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,6 +55,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -66,12 +72,14 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import com.example.data.preferences.ChatBackgroundStyle
@@ -97,6 +105,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -148,6 +157,7 @@ import com.example.ui.components.VoiceMessageBubbleContent
 import com.example.ui.components.VoiceRecordingComposerBar
 import com.example.ui.theme.NexoThemeTokens
 import com.example.voice.RecordedVoiceNote
+import com.example.voice.VoiceCallEngine
 import com.example.voice.VoiceNotePlayer
 import com.example.voice.VoiceNoteRecorder
 import com.example.voice.formatVoiceDuration
@@ -230,6 +240,16 @@ fun ChatScreen(
     val voiceMessageLabel = stringResource(R.string.voice_message_label)
 
     val voicePlayer = remember { VoiceNotePlayer() }
+    val messageVoiceEngine = remember {
+        VoiceCallEngine(
+            context = context,
+            onTtsError = { errMsg ->
+                scope.launch { snackbarHostState.showSnackbar(errMsg) }
+            }
+        )
+    }
+    val speakingMessageKey by messageVoiceEngine.speakingKey.collectAsState()
+    val playingVoiceNoteKey by voicePlayer.playingKey.collectAsState()
     val voiceRecorder = remember {
         VoiceNoteRecorder(
             context = context,
@@ -246,16 +266,24 @@ fun ChatScreen(
     val recordingElapsedMs by voiceRecorder.elapsedMs.collectAsState()
     val recordingAmplitudes by voiceRecorder.amplitudes.collectAsState()
 
+    LaunchedEffect(playingVoiceNoteKey) {
+        if (playingVoiceNoteKey != null) {
+            messageVoiceEngine.stopSpeaking()
+        }
+    }
+
     DisposableEffect(conversation?.id) {
         onDispose {
             voiceRecorder.cancelRecording()
             voicePlayer.stop()
+            messageVoiceEngine.stopSpeaking()
         }
     }
     DisposableEffect(Unit) {
         onDispose {
             voiceRecorder.release()
             voicePlayer.release()
+            messageVoiceEngine.release()
         }
     }
 
@@ -318,6 +346,21 @@ fun ChatScreen(
             val totalItems = displayedMessages.size + if (isSending) 1 else 0
             if (totalItems > 0) {
                 listState.animateScrollToItem(totalItems - 1)
+            }
+        }
+    }
+
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            if (totalItems == 0 || !listState.canScrollForward) {
+                false
+            } else {
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+                val lastVisibleIndex = lastVisible?.index ?: -1
+                lastVisibleIndex < totalItems - 1 ||
+                    (lastVisible != null && lastVisible.offset + lastVisible.size > layoutInfo.viewportEndOffset + 120)
             }
         }
     }
@@ -1356,6 +1399,8 @@ fun ChatScreen(
                                 } else {
                                     null
                                 }
+                                val ttsKey = "tts_msg_${msg.id}"
+                                val isThisMessageSpeaking = speakingMessageKey == ttsKey
                                 IncomingMessengerBubble(
                                     message = msg,
                                     activeProfile = senderProfile,
@@ -1368,6 +1413,16 @@ fun ChatScreen(
                                     isHighlighted = isHighlighted,
                                     hasMessagesAfter = hasMessagesAfter,
                                     showSaveToCalendar = !isGroup,
+                                    isSpeakingTts = isThisMessageSpeaking,
+                                    onToggleSpeak = {
+                                        voicePlayer.stop()
+                                        messageVoiceEngine.toggleSpeakMessage(
+                                            messageKey = ttsKey,
+                                            text = msg.content,
+                                            profile = senderProfile,
+                                            fallbackPersonaId = senderFallbackId
+                                        )
+                                    },
                                     voicePlayer = voicePlayer,
                                     onVoiceError = { err ->
                                         scope.launch { snackbarHostState.showSnackbar(err) }
@@ -1397,6 +1452,9 @@ fun ChatScreen(
                                     },
                                     onDelete = {
                                         selectedMessageId = null
+                                        if (isThisMessageSpeaking) {
+                                            messageVoiceEngine.stopSpeaking()
+                                        }
                                         onDeleteMessage(msg.id)
                                     }
                                 )
@@ -1419,6 +1477,48 @@ fun ChatScreen(
                                 fallbackPersonaId = typingPersonaId ?: personaId
                             )
                         }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showScrollToBottom,
+                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.85f, animationSpec = tween(180)),
+                exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.85f, animationSpec = tween(150)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        bottom = innerPadding.calculateBottomPadding() + 14.dp,
+                        end = 16.dp
+                    )
+            ) {
+                Surface(
+                    onClick = {
+                        val totalItems = listState.layoutInfo.totalItemsCount
+                        if (totalItems > 0) {
+                            scope.launch {
+                                listState.animateScrollToItem(totalItems - 1)
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, extended.subtleBorder.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .testTag("chat_scroll_to_bottom_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = stringResource(R.string.scroll_to_latest_cd),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(26.dp)
+                        )
                     }
                 }
             }
@@ -1933,6 +2033,8 @@ private fun IncomingMessengerBubble(
     isHighlighted: Boolean,
     hasMessagesAfter: Boolean,
     showSaveToCalendar: Boolean,
+    isSpeakingTts: Boolean,
+    onToggleSpeak: () -> Unit,
     voicePlayer: VoiceNotePlayer,
     onVoiceError: (String) -> Unit,
     onTap: () -> Unit,
@@ -1970,7 +2072,7 @@ private fun IncomingMessengerBubble(
 
         Row(
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (showAvatar) {
                 PersonaAvatar(
@@ -1985,12 +2087,17 @@ private fun IncomingMessengerBubble(
 
             Box(
                 modifier = Modifier
-                    .widthIn(max = 320.dp)
+                    .weight(1f, fill = false)
+                    .widthIn(max = 304.dp)
                     .clip(shape)
                     .background(extended.bubbleIncoming.copy(alpha = extended.chatBubbleOpacity))
                     .then(
-                        if (isHighlighted) {
-                            Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                        if (isHighlighted || isSpeakingTts) {
+                            Modifier.border(
+                                width = if (isHighlighted) 2.dp else 1.4.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                                shape = shape
+                            )
                         } else if (!extended.chatWallpaperPath.isNullOrBlank() || extended.chatBubbleOpacity < 0.99f) {
                             Modifier.border(0.75.dp, extended.subtleBorder.copy(alpha = 0.5f), shape)
                         } else {
@@ -2039,6 +2146,59 @@ private fun IncomingMessengerBubble(
                     }
                 }
             }
+
+            if (message.content.isNotBlank()) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleSpeak)
+                        .testTag("listen_ai_message_button_${message.id}")
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSpeakingTts) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                        },
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (isSpeakingTts) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                extended.subtleBorder.copy(alpha = 0.7f)
+                            }
+                        ),
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isSpeakingTts) {
+                                    Icons.Rounded.Stop
+                                } else {
+                                    Icons.AutoMirrored.Rounded.VolumeUp
+                                },
+                                contentDescription = stringResource(
+                                    if (isSpeakingTts) {
+                                        R.string.ai_stop_listening_message_cd
+                                    } else {
+                                        R.string.ai_listen_message_cd
+                                    }
+                                ),
+                                tint = if (isSpeakingTts) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         AnimatedVisibility(visible = isSelected) {
@@ -2048,6 +2208,9 @@ private fun IncomingMessengerBubble(
                     isEdited = message.isEdited,
                     showRewind = hasMessagesAfter,
                     showSaveToCalendar = showSaveToCalendar,
+                    showListenAction = message.content.isNotBlank(),
+                    isListening = isSpeakingTts,
+                    onListenToggle = onToggleSpeak,
                     onCopy = onCopy,
                     onEdit = onEdit,
                     onRewind = onRewind,
@@ -2203,6 +2366,9 @@ private fun MessageMetadataBar(
     isEdited: Boolean,
     showRewind: Boolean,
     showSaveToCalendar: Boolean,
+    showListenAction: Boolean = false,
+    isListening: Boolean = false,
+    onListenToggle: (() -> Unit)? = null,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
     onRewind: () -> Unit,
@@ -2226,6 +2392,34 @@ private fun MessageMetadataBar(
                 .align(Alignment.CenterVertically)
                 .padding(end = 2.dp)
         )
+        if (showListenAction && onListenToggle != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onListenToggle)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("listen_message_action")
+            ) {
+                Icon(
+                    imageVector = if (isListening) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = stringResource(
+                        if (isListening) R.string.ai_stop_listening_message_cd else R.string.ai_listen_message_cd
+                    ),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = stringResource(
+                        if (isListening) R.string.ai_stop_listening_message else R.string.ai_listen_message
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),

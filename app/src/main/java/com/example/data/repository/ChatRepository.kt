@@ -66,7 +66,8 @@ object DefaultAiProfiles {
             avatarType = AvatarPreset.ORB,
             voiceMode = VoiceConfigMode.BANK,
             voicePresetId = "sweet_soft",
-            isBuiltIn = true
+            isBuiltIn = true,
+            updatedAt = 0L
         ),
         AiProfileEntity(
             id = "dev",
@@ -78,7 +79,8 @@ object DefaultAiProfiles {
             avatarType = AvatarPreset.DEV,
             voiceMode = VoiceConfigMode.BANK,
             voicePresetId = "deep_mysterious",
-            isBuiltIn = true
+            isBuiltIn = true,
+            updatedAt = 0L
         ),
         AiProfileEntity(
             id = "pluma",
@@ -90,7 +92,8 @@ object DefaultAiProfiles {
             avatarType = AvatarPreset.PLUMA,
             voiceMode = VoiceConfigMode.BANK,
             voicePresetId = "cheerful_youth",
-            isBuiltIn = true
+            isBuiltIn = true,
+            updatedAt = 0L
         ),
         AiProfileEntity(
             id = "mentora",
@@ -102,7 +105,8 @@ object DefaultAiProfiles {
             avatarType = AvatarPreset.MENTORA,
             voiceMode = VoiceConfigMode.BANK,
             voicePresetId = "calm_warm",
-            isBuiltIn = true
+            isBuiltIn = true,
+            updatedAt = 0L
         )
     )
 
@@ -541,6 +545,17 @@ class ChatRepository(
                         }
                         chatDao.deleteConversationById(dup.id)
                     }
+                }
+                val allKeeperMsgs = chatDao.getMessagesOnce(keeper.id)
+                val latest = allKeeperMsgs.maxByOrNull { it.timestamp }
+                if (latest != null) {
+                    val preview = latest.content.trim().replace('\n', ' ').take(160)
+                    chatDao.updateConversation(
+                        keeper.copy(
+                            updatedAt = maxOf(keeper.updatedAt, latest.timestamp),
+                            lastMessagePreview = if (preview.isNotBlank()) preview else keeper.lastMessagePreview
+                        )
+                    )
                 }
             }
         }
@@ -1240,6 +1255,38 @@ class ChatRepository(
         )
     }
 
+    private suspend fun recomputeAndUpdateStatsForConversation(conversationId: Long) {
+        val conv = chatDao.getConversation(conversationId) ?: return
+        if (conv.isGroup) return
+        val profile = getProfileOrDefault(conv.personaId)
+        val remaining = chatDao.getMessagesOnce(conversationId)
+
+        var currentSnap = RelationshipStatsSnapshot(
+            affection = 20,
+            disgust = 0,
+            relationshipProgress = 10
+        )
+        remaining.sortedBy { it.timestamp }.forEach { msg ->
+            if (msg.hasStatDelta || msg.statAffectionDelta != 0 || msg.statDisgustDelta != 0 || msg.statProgressDelta != 0) {
+                val deltaResult = RelationshipStatsLogic.applyTurnDelta(
+                    current = currentSnap,
+                    rawAffectionDelta = msg.statAffectionDelta,
+                    rawDisgustDelta = msg.statDisgustDelta,
+                    rawProgressDelta = msg.statProgressDelta
+                )
+                currentSnap = deltaResult.updated
+            }
+        }
+        val recomputedStage = RelationshipStatsLogic.inferCalendarStageFromStats(currentSnap)
+        chatDao.updateAiRelationshipStats(
+            personaId = profile.id,
+            affection = currentSnap.affection,
+            disgust = currentSnap.disgust,
+            relationshipProgress = currentSnap.relationshipProgress,
+            stage = recomputedStage
+        )
+    }
+
     suspend fun rewindConversationToMessage(conversationId: Long, messageId: Long) {
         val target = chatDao.getMessageById(messageId) ?: return
         if (target.conversationId != conversationId) return
@@ -1257,6 +1304,7 @@ class ChatRepository(
                 AvatarStorage.deleteChatImageIfOwned(it.imagePath)
                 AvatarStorage.deleteChatAudioIfOwned(it.audioPath)
             }
+        recomputeAndUpdateStatsForConversation(conversationId)
         val conv = chatDao.getConversation(conversationId) ?: return
         val lastMsg = remaining.lastOrNull { it.role != MessageRole.ERROR }
         val preview = buildPreviewForLastMessage(conv, lastMsg)
@@ -1273,6 +1321,7 @@ class ChatRepository(
         chatDao.deleteMessageById(messageId)
         AvatarStorage.deleteChatImageIfOwned(target?.imagePath)
         AvatarStorage.deleteChatAudioIfOwned(target?.audioPath)
+        recomputeAndUpdateStatsForConversation(conversationId)
         val remaining = chatDao.getMessagesOnce(conversationId)
         val conv = chatDao.getConversation(conversationId) ?: return
         val lastMsg = remaining.lastOrNull { it.role != MessageRole.ERROR }
@@ -1300,21 +1349,15 @@ class ChatRepository(
                         updatedAt = now
                     )
                 )
-            } else if (conv.isVisualNovel) {
-                val profile = getProfileOrDefault(conv.personaId)
-                val displayName = profile.displayName()
-                val title = "Novela · $displayName"
-                chatDao.updateConversation(
-                    conv.copy(
-                        title = title,
-                        personaName = displayName,
-                        personaTagline = profile.tagline,
-                        lastMessagePreview = profile.openingPrompt.trim().ifBlank { "Novela visual interactiva" }.replace('\n', ' '),
-                        updatedAt = now
-                    )
-                )
             } else {
                 val profile = getProfileOrDefault(conv.personaId)
+                chatDao.updateAiRelationshipStats(
+                    personaId = profile.id,
+                    affection = 20,
+                    disgust = 0,
+                    relationshipProgress = 10,
+                    stage = RelationshipStage.ACQUAINTANCES
+                )
                 val displayName = profile.displayName()
                 val opening = profile.openingPrompt.trim()
                 if (opening.isNotBlank()) {

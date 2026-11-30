@@ -14,8 +14,15 @@ data class MostUsedAiInfo(
     val messageCount: Int
 )
 
+enum class LaunchEasterEggType {
+    NONE,
+    JUST_AI,
+    STAY_IN_CHARACTER
+}
+
 object EasterEggLogic {
     const val JUST_AI_LAUNCH_ODDS = 20
+    const val STAY_IN_CHARACTER_LAUNCH_ODDS = 20
 
     fun shouldTriggerJustAiOnLaunch(
         forceOnLaunch: Boolean,
@@ -23,6 +30,24 @@ object EasterEggLogic {
     ): Boolean {
         if (forceOnLaunch) return true
         return random.nextInt(JUST_AI_LAUNCH_ODDS) == 0
+    }
+
+    fun shouldTriggerStayInCharacterOnLaunch(
+        random: Random = Random.Default
+    ): Boolean {
+        return random.nextInt(STAY_IN_CHARACTER_LAUNCH_ODDS) == 0
+    }
+
+    fun resolveLaunchEasterEgg(
+        forceJustAiOnLaunch: Boolean,
+        random: Random = Random.Default
+    ): LaunchEasterEggType {
+        if (forceJustAiOnLaunch) return LaunchEasterEggType.JUST_AI
+        return when (random.nextInt(JUST_AI_LAUNCH_ODDS)) {
+            0 -> LaunchEasterEggType.JUST_AI
+            1 -> LaunchEasterEggType.STAY_IN_CHARACTER
+            else -> LaunchEasterEggType.NONE
+        }
     }
 
     fun resolveMostUsedAi(

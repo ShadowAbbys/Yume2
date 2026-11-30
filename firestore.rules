@@ -60,7 +60,7 @@ service cloud.firestore {
           'behaviorInstructions', 'responseStyle', 'avatarType', 'avatarDataUri',
           'openingPrompt', 'voiceMode', 'voicePresetId', 'voicePrompt',
           'relationshipStage', 'affection', 'disgust', 'relationshipProgress',
-          'botUserPerception', 'isBuiltIn', 'updatedAt', 'cloudUpdatedAt'
+          'botUserPerception', 'isNsfwAllowed', 'isBuiltIn', 'updatedAt', 'cloudUpdatedAt'
         ])
         && data.id is string && data.id.size() >= 1 && data.id.size() <= 128
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -83,6 +83,7 @@ service cloud.firestore {
         && isOptInt(data, 'disgust')
         && isOptInt(data, 'relationshipProgress')
         && isOptStr(data, 'botUserPerception', 4000)
+        && isOptBool(data, 'isNsfwAllowed')
         && isOptBool(data, 'isBuiltIn');
     }
 
@@ -269,6 +270,7 @@ service cloud.firestore {
           'chatReminderEnabled', 'chatReminderIntervalHours',
           'offlineChatStorageMode', 'appLanguage',
           'deletedBuiltInPersonaIds', 'customMacroCategories', 'unlockedAchievements',
+          'deliveredMilestonePromptKeys',
           'updatedAt', 'cloudUpdatedAt'
         ])
         && data.userName is string && data.userName.size() <= 120
@@ -282,7 +284,8 @@ service cloud.firestore {
         && (!('chatWallpaperDataUri' in data) || (data.chatWallpaperDataUri is string && data.chatWallpaperDataUri.size() <= 420000))
         && (!('deletedBuiltInPersonaIds' in data) || (data.deletedBuiltInPersonaIds is list && data.deletedBuiltInPersonaIds.size() <= 50))
         && (!('customMacroCategories' in data) || (data.customMacroCategories is list && data.customMacroCategories.size() <= 100))
-        && isOptStrList(data, 'unlockedAchievements', 20);
+        && isOptStrList(data, 'unlockedAchievements', 20)
+        && isOptStrList(data, 'deliveredMilestonePromptKeys', 200);
     }
 
     function isValidPublicProfile(data) {
@@ -290,7 +293,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'userId', 'displayName', 'username', 'email', 'photoUrl', 'bannerPath',
           'aboutForAi', 'followersList', 'followingList', 'followersCount',
-          'followingCount', 'isDeveloper', 'unlockedAchievements', 'updatedAt'
+          'followingCount', 'blockedUserIds', 'isDeveloper', 'unlockedAchievements', 'updatedAt'
         ])
         && data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
@@ -303,6 +306,7 @@ service cloud.firestore {
         && isOptStrList(data, 'followingList', 5000)
         && isOptInt(data, 'followersCount')
         && isOptInt(data, 'followingCount')
+        && isOptStrList(data, 'blockedUserIds', 1000)
         && isOptBool(data, 'isDeveloper')
         && isOptStrList(data, 'unlockedAchievements', 20)
         && isOptInt(data, 'updatedAt');
@@ -463,7 +467,7 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && (
           profileId == request.auth.uid
-          || incoming().diff(existing()).affectedKeys().hasOnly(['followersList', 'followersCount', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['followersList', 'followingList', 'followersCount', 'followingCount', 'updatedAt'])
         );
     }
 

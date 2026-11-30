@@ -3,6 +3,7 @@ package com.example
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.ConversationEntity
 import com.example.data.local.EasterEggLogic
+import com.example.data.local.LaunchEasterEggType
 import com.example.data.local.PersonaUsageCount
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -39,6 +40,43 @@ class EasterEggLogicTest {
 
         assertTrue(EasterEggLogic.shouldTriggerJustAiOnLaunch(forceOnLaunch = false, random = hitRandom))
         assertFalse(EasterEggLogic.shouldTriggerJustAiOnLaunch(forceOnLaunch = false, random = missRandom))
+    }
+
+    @Test
+    fun `shouldTriggerStayInCharacterOnLaunch triggers strictly on 5 percent 1 in 20 roll`() {
+        val hitRandom = object : Random() {
+            override fun nextBits(bitCount: Int): Int = 0
+            override fun nextInt(until: Int): Int = 0
+        }
+        val missRandom = object : Random() {
+            override fun nextBits(bitCount: Int): Int = 1
+            override fun nextInt(until: Int): Int = 7
+        }
+
+        assertEquals(20, EasterEggLogic.STAY_IN_CHARACTER_LAUNCH_ODDS)
+        assertTrue(EasterEggLogic.shouldTriggerStayInCharacterOnLaunch(random = hitRandom))
+        assertFalse(EasterEggLogic.shouldTriggerStayInCharacterOnLaunch(random = missRandom))
+    }
+
+    @Test
+    fun `resolveLaunchEasterEgg gives 5 percent to Just Ai and 5 percent to Stay In Character`() {
+        val roll0 = object : Random() {
+            override fun nextBits(bitCount: Int): Int = 0
+            override fun nextInt(until: Int): Int = 0
+        }
+        val roll1 = object : Random() {
+            override fun nextBits(bitCount: Int): Int = 1
+            override fun nextInt(until: Int): Int = 1
+        }
+        val roll2 = object : Random() {
+            override fun nextBits(bitCount: Int): Int = 2
+            override fun nextInt(until: Int): Int = 2
+        }
+
+        assertEquals(LaunchEasterEggType.JUST_AI, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = false, random = roll0))
+        assertEquals(LaunchEasterEggType.STAY_IN_CHARACTER, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = false, random = roll1))
+        assertEquals(LaunchEasterEggType.NONE, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = false, random = roll2))
+        assertEquals(LaunchEasterEggType.JUST_AI, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = true, random = roll1))
     }
 
     @Test

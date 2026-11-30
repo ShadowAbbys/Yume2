@@ -79,6 +79,9 @@ fun UserProfileScreen(
     var statsDialogList by remember { mutableStateOf<List<String>>(emptyList()) }
     var resolvedStatsProfiles by remember { mutableStateOf<Map<String, UserProfileModel>>(emptyMap()) }
     var showDeveloperPasswordDialog by remember { mutableStateOf(false) }
+    var showProfileMenu by remember { mutableStateOf(false) }
+    var showBlockConfirm by remember { mutableStateOf(false) }
+    val isBlocked = currentConfig.blockedUserIds.contains(profileUid)
 
     DisposableEffect(
         profileUid,
@@ -280,10 +283,71 @@ fun UserProfileScreen(
                     IconButton(
                         onClick = onBackClick,
                         modifier = Modifier
+                            .align(Alignment.TopStart)
                             .padding(16.dp)
+                            .minimumInteractiveComponentSize()
                             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), CircleShape)
                     ) {
                         Icon(Icons.Rounded.ArrowBack, contentDescription = "Volver")
+                    }
+
+                    // Top Bar More Options (3-dots) Menu for other users' profiles
+                    if (!isMyProfile && profileUid.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(16.dp)
+                        ) {
+                            IconButton(
+                                onClick = { showProfileMenu = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), CircleShape)
+                                    .testTag("profile_more_options_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = stringResource(R.string.profile_more_options_cd),
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showProfileMenu,
+                                onDismissRequest = { showProfileMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = stringResource(
+                                                if (isBlocked) R.string.profile_unblock_user else R.string.profile_block_user
+                                            ),
+                                            color = if (isBlocked) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            },
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = if (isBlocked) Icons.Rounded.Check else Icons.Rounded.Block,
+                                            contentDescription = null,
+                                            tint = if (isBlocked) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.error
+                                            }
+                                        )
+                                    },
+                                    onClick = {
+                                        showProfileMenu = false
+                                        showBlockConfirm = true
+                                    },
+                                    modifier = Modifier.testTag("profile_block_menu_item")
+                                )
+                            }
+                        }
                     }
 
                     // Avatar overlapping banner
@@ -318,13 +382,16 @@ fun UserProfileScreen(
                         .padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
@@ -340,8 +407,7 @@ fun UserProfileScreen(
                                 if (isProfileDeveloper) {
                                     DeveloperVerifiedBadge(
                                         displayName = model.displayName,
-                                        iconSize = 22.dp,
-                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                        iconSize = 20.dp
                                     )
                                 } else {
                                     Icon(
@@ -382,7 +448,9 @@ fun UserProfileScreen(
                                 Text(
                                     text = "@$handle",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -397,7 +465,7 @@ fun UserProfileScreen(
                                 ),
                                 border = BorderStroke(1.dp, extended.subtleBorder),
                                 modifier = Modifier
-                                    .height(42.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("edit_profile_button")
                             ) {
                                 Icon(
@@ -409,7 +477,10 @@ fun UserProfileScreen(
                                 Text("Modificar perfil", fontWeight = FontWeight.SemiBold)
                             }
                         } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 if (isMutualFriend && onOpenFriendChat != null) {
                                     Button(
                                         onClick = { onOpenFriendChat(model) },
@@ -419,7 +490,7 @@ fun UserProfileScreen(
                                             contentColor = MaterialTheme.colorScheme.onPrimary
                                         ),
                                         modifier = Modifier
-                                            .height(42.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("friend_profile_chat_button")
                                     ) {
                                         Icon(
@@ -440,7 +511,7 @@ fun UserProfileScreen(
                                                 val msg = if (isFollowing) "¡Ahora sigues a ${model.displayName}!" else "Dejaste de seguir"
                                                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                             } else {
-                                                Toast.makeText(context, "Inicia sesión con Google para seguir usuarios", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(context, res.exceptionOrNull()?.message ?: "Inicia sesión con Google para seguir usuarios", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     },
@@ -449,7 +520,9 @@ fun UserProfileScreen(
                                         containerColor = if (isFollowing) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
                                         contentColor = if (isFollowing) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    modifier = Modifier.height(42.dp)
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profile_follow_button")
                                 ) {
                                     Icon(
                                         imageVector = if (isFollowing) Icons.Rounded.PersonRemove else Icons.Rounded.PersonAdd,
@@ -869,6 +942,79 @@ fun UserProfileScreen(
             confirmButton = {
                 TextButton(onClick = { showStatsDialogTitle = null }) {
                     Text("Cerrar")
+                }
+            }
+        )
+    }
+
+    if (showBlockConfirm && !isMyProfile && profileUid.isNotBlank()) {
+        AlertDialog(
+            onDismissRequest = { showBlockConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = if (isBlocked) Icons.Rounded.Check else Icons.Rounded.Block,
+                    contentDescription = null,
+                    tint = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                )
+            },
+            title = {
+                Text(
+                    stringResource(
+                        if (isBlocked) R.string.profile_unblock_confirm_title else R.string.profile_block_confirm_title
+                    )
+                )
+            },
+            text = {
+                Text(
+                    stringResource(
+                        if (isBlocked) R.string.profile_unblock_confirm_body else R.string.profile_block_confirm_body
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBlockConfirm = false
+                        scope.launch {
+                            val res = if (isBlocked) {
+                                FirestoreSyncManager.unblockUser(context, profileUid)
+                            } else {
+                                FirestoreSyncManager.blockUser(context, profileUid)
+                            }
+                            if (res.isSuccess) {
+                                val toastMsg = if (isBlocked) {
+                                    context.getString(R.string.profile_unblocked_toast)
+                                } else {
+                                    context.getString(R.string.profile_blocked_toast)
+                                }
+                                Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    res.exceptionOrNull()?.message ?: "Error",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    ),
+                    modifier = Modifier.testTag("profile_block_confirm_button")
+                ) {
+                    Text(
+                        stringResource(
+                            if (isBlocked) R.string.profile_unblock_confirm_cta else R.string.profile_block_confirm_cta
+                        )
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showBlockConfirm = false },
+                    modifier = Modifier.testTag("profile_block_cancel_button")
+                ) {
+                    Text(stringResource(R.string.cancel))
                 }
             }
         )

@@ -756,7 +756,7 @@
     <string name="developer_verified_dialog_body_named">%1$s is an official YumeChat developer. This yellow check confirms they belong to the app\'s development team.</string>
     <string name="developer_verified_dialog_body_generic">This account belongs to an official YumeChat developer. This yellow check confirms they are part of the app\'s development team.</string>
     <string name="developer_verified_dialog_ok">Got it</string>
-    <string name="ai_console_nsfw_filter_label">AI Console NSFW Filter</string>
+    <string name="ai_console_nsfw_filter_label">Remove NSFW Filter</string>
     <string name="ai_console_nsfw_filter_sub">Enable or disable mature content filtering for AI responses</string>
     <string name="stats_milestone_300_title">300% Affection · Soulmates</string>
     <string name="stats_milestone_300_desc">You reached 300%% with %1$s! Their love is unconditional, seeing you as their soulmate.</string>
@@ -821,4 +821,21 @@
     <string name="ai_draft_discard_cta">Discard</string>
     <string name="ai_draft_saved_toast">Draft saved automatically</string>
     <string name="ai_draft_badge">Draft</string>
+
+    <!-- Profile Menu & Blocking -->
+    <string name="profile_more_options_cd">More profile options</string>
+    <string name="profile_block_user">Block user</string>
+    <string name="profile_unblock_user">Unblock user</string>
+    <string name="profile_block_confirm_title">Are you sure you want to block this user?</string>
+    <string name="profile_block_confirm_body">Blocking this user hides their posts from your feed and prevents them from commenting on your posts or following you on YumeFeed.</string>
+    <string name="profile_block_confirm_cta">Block</string>
+    <string name="profile_unblock_confirm_title">Are you sure you want to unblock this user?</string>
+    <string name="profile_unblock_confirm_body">You will be able to see their posts again and they can interact with you.</string>
+    <string name="profile_unblock_confirm_cta">Unblock</string>
+    <string name="profile_blocked_toast">User blocked</string>
+    <string name="profile_unblocked_toast">User unblocked</string>
+    <string name="inbox_cloud_syncing">Syncing your chats from the cloud…</string>
+    <string name="inbox_cloud_sync_retry">Retry</string>
+    <string name="ai_export_character">Export AI</string>
+    <string name="ai_import_character">Import AI</string>
 </resources>

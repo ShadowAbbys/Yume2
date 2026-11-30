@@ -243,7 +243,13 @@ fun AiCustomizationSheet(
     var voicePrompt by remember(draftKey) {
         mutableStateOf(activeRestoredDraft?.voicePrompt ?: baseline.voicePrompt)
     }
-    val previewVoiceEngine = remember { VoiceCallEngine(context) }
+    var voicePreviewError by remember { mutableStateOf<String?>(null) }
+    val previewVoiceEngine = remember {
+        VoiceCallEngine(
+            context = context,
+            onTtsError = { err -> voicePreviewError = err }
+        )
+    }
     DisposableEffect(Unit) {
         onDispose { previewVoiceEngine.release() }
     }
@@ -951,8 +957,11 @@ fun AiCustomizationSheet(
                     }
                     TextButton(
                         onClick = {
+                            voicePreviewError = null
                             if (isPreviewSpeaking) {
                                 previewVoiceEngine.stopSpeaking()
+                            } else if (voiceMode == VoiceConfigMode.PROMPT && voicePrompt.isBlank()) {
+                                voicePreviewError = "Escribe una descripción vocal o elige una sugerencia para probarla."
                             } else {
                                 val displayAiName = name.trim().ifBlank { "tu personaje" }
                                 previewVoiceEngine.speak(
@@ -983,10 +992,22 @@ fun AiCustomizationSheet(
                     }
                 }
 
+                if (!voicePreviewError.isNullOrBlank()) {
+                    Text(
+                        text = voicePreviewError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = voiceMode == VoiceConfigMode.BANK,
-                        onClick = { voiceMode = VoiceConfigMode.BANK },
+                        onClick = {
+                            voicePreviewError = null
+                            previewVoiceEngine.stopSpeaking()
+                            voiceMode = VoiceConfigMode.BANK
+                        },
                         label = { Text(stringResource(R.string.voice_mode_bank)) },
                         leadingIcon = if (voiceMode == VoiceConfigMode.BANK) {
                             {
@@ -1005,7 +1026,11 @@ fun AiCustomizationSheet(
                     )
                     FilterChip(
                         selected = voiceMode == VoiceConfigMode.PROMPT,
-                        onClick = { voiceMode = VoiceConfigMode.PROMPT },
+                        onClick = {
+                            voicePreviewError = null
+                            previewVoiceEngine.stopSpeaking()
+                            voiceMode = VoiceConfigMode.PROMPT
+                        },
                         label = { Text(stringResource(R.string.voice_mode_prompt)) },
                         leadingIcon = if (voiceMode == VoiceConfigMode.PROMPT) {
                             {
@@ -1038,7 +1063,11 @@ fun AiCustomizationSheet(
                             val selected = voicePresetId == preset.id
                             FilterChip(
                                 selected = selected,
-                                onClick = { voicePresetId = preset.id },
+                                onClick = {
+                                    voicePreviewError = null
+                                    previewVoiceEngine.stopSpeaking()
+                                    voicePresetId = preset.id
+                                },
                                 label = { Text(preset.label) },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -1072,7 +1101,11 @@ fun AiCustomizationSheet(
                                 val selected = voicePresetId == key
                                 FilterChip(
                                     selected = selected,
-                                    onClick = { voicePresetId = key },
+                                    onClick = {
+                                        voicePreviewError = null
+                                        previewVoiceEngine.stopSpeaking()
+                                        voicePresetId = key
+                                    },
                                     label = { Text(deviceVoice.displayLabel) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = MaterialTheme.colorScheme.primary,
@@ -1100,14 +1133,21 @@ fun AiCustomizationSheet(
                         ).forEach { suggestion ->
                             FilterChip(
                                 selected = voicePrompt.equals(suggestion, ignoreCase = true),
-                                onClick = { voicePrompt = suggestion },
+                                onClick = {
+                                    voicePreviewError = null
+                                    previewVoiceEngine.stopSpeaking()
+                                    voicePrompt = suggestion
+                                },
                                 label = { Text(suggestion) }
                             )
                         }
                     }
                     OutlinedTextField(
                         value = voicePrompt,
-                        onValueChange = { voicePrompt = it },
+                        onValueChange = {
+                            voicePreviewError = null
+                            voicePrompt = it
+                        },
                         placeholder = { Text(stringResource(R.string.voice_prompt_hint)) },
                         minLines = 2,
                         maxLines = 4,

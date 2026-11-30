@@ -24,7 +24,9 @@ import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.first
@@ -133,16 +135,23 @@ object FirestoreSyncManager {
         val cleanAbout = aboutForAi.trim().take(4000)
         val cleanEmail = (user.email ?: "").take(200)
         val cleanAchievements = com.example.data.local.ProfileAchievements.normalizeIds(unlockedAchievements)
-        val portablePhoto = AvatarStorage.encodeAvatarForCloudDataUri(
-            path = avatarPath,
-            maxDimension = 256,
-            maxChars = 100_000
-        ).orEmpty()
-        val portableBanner = AvatarStorage.encodeAvatarForCloudDataUri(
-            path = bannerPath,
-            maxDimension = 640,
-            maxChars = 140_000
-        ).orEmpty()
+        val (portablePhoto, portableBanner) = coroutineScope {
+            val p1 = async {
+                AvatarStorage.encodeAvatarForCloudDataUri(
+                    path = avatarPath,
+                    maxDimension = 256,
+                    maxChars = 100_000
+                ).orEmpty()
+            }
+            val p2 = async {
+                AvatarStorage.encodeAvatarForCloudDataUri(
+                    path = bannerPath,
+                    maxDimension = 640,
+                    maxChars = 140_000
+                ).orEmpty()
+            }
+            p1.await() to p2.await()
+        }
         try {
             val db = getFirestore(context)
             val userRef = db.collection("users").document(uid)
@@ -163,37 +172,44 @@ object FirestoreSyncManager {
                 "updatedAt" to System.currentTimeMillis(),
                 "cloudUpdatedAt" to FieldValue.serverTimestamp()
             )
-            userRef.collection("preferences").document("config")
-                .set(prefMap, SetOptions.merge())
-                .await()
+            coroutineScope {
+                val w1 = async {
+                    userRef.collection("preferences").document("config")
+                        .set(prefMap, SetOptions.merge())
+                        .await()
+                }
+                val w2 = async {
+                    db.runTransaction { transaction ->
+                        val snapshot = transaction.get(profileRef)
+                        val followers = (snapshot.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                        val following = (snapshot.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                        val remoteAchievements = (snapshot.get("unlockedAchievements") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                        val mergedAchievements = com.example.data.local.ProfileAchievements.normalizeIds(
+                            remoteAchievements + cleanAchievements
+                        )
 
-            db.runTransaction { transaction ->
-                val snapshot = transaction.get(profileRef)
-                val followers = (snapshot.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
-                val following = (snapshot.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
-                val remoteAchievements = (snapshot.get("unlockedAchievements") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
-                val mergedAchievements = com.example.data.local.ProfileAchievements.normalizeIds(
-                    remoteAchievements + cleanAchievements
-                )
-
-                val publicProfileMap = mapOf(
-                    "userId" to uid,
-                    "displayName" to resolvedName,
-                    "username" to cleanUsername,
-                    "email" to cleanEmail,
-                    "photoUrl" to portablePhoto,
-                    "bannerPath" to portableBanner,
-                    "aboutForAi" to cleanAbout,
-                    "followersList" to followers,
-                    "followingList" to following,
-                    "followersCount" to followers.size,
-                    "followingCount" to following.size,
-                    "isDeveloper" to isDeveloper,
-                    "unlockedAchievements" to mergedAchievements,
-                    "updatedAt" to System.currentTimeMillis()
-                )
-                transaction.set(profileRef, publicProfileMap, SetOptions.merge())
-            }.await()
+                        val publicProfileMap = mapOf(
+                            "userId" to uid,
+                            "displayName" to resolvedName,
+                            "username" to cleanUsername,
+                            "email" to cleanEmail,
+                            "photoUrl" to portablePhoto,
+                            "bannerPath" to portableBanner,
+                            "aboutForAi" to cleanAbout,
+                            "followersList" to followers,
+                            "followingList" to following,
+                            "followersCount" to followers.size,
+                            "followingCount" to following.size,
+                            "isDeveloper" to isDeveloper,
+                            "unlockedAchievements" to mergedAchievements,
+                            "updatedAt" to System.currentTimeMillis()
+                        )
+                        transaction.set(profileRef, publicProfileMap, SetOptions.merge())
+                    }.await()
+                }
+                w1.await()
+                w2.await()
+            }
 
             Log.d(TAG, "Datos de usuario y perfil social sincronizados en Firestore para UID: $uid")
         } catch (e: CancellationException) {
@@ -321,6 +337,14 @@ object FirestoreSyncManager {
         val path = "profiles/$targetUserId"
         return try {
             val db = getFirestore(context)
+            val configStore = ApiConfigStore(context)
+            val config = configStore.configFlow.first()
+            val targetDoc = db.collection("profiles").document(targetUserId).get().await()
+            val targetBlockedList = (targetDoc.get("blockedUserIds") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+            if (config.blockedUserIds.contains(targetUserId) || targetBlockedList.contains(myUid)) {
+                return Result.failure(Exception("No puedes seguir a este usuario debido a restricciones de bloqueo."))
+            }
+
             val myProfileRef = db.collection("profiles").document(myUid)
             val targetProfileRef = db.collection("profiles").document(targetUserId)
 
@@ -415,6 +439,93 @@ object FirestoreSyncManager {
             } catch (wrapped: Exception) {
                 Result.failure(wrapped)
             }
+        }
+    }
+
+    suspend fun blockUser(context: Context, targetUserId: String): Result<Unit> {
+        val currentUser = Firebase.auth.currentUser ?: return Result.failure(Exception("No autenticado"))
+        val myUid = currentUser.uid
+        if (myUid == targetUserId) return Result.failure(Exception("No puedes bloquearte a ti mismo"))
+        return try {
+            val configStore = ApiConfigStore(context)
+            configStore.blockUser(targetUserId)
+            val config = configStore.configFlow.first()
+            val db = getFirestore(context)
+            val myProfileRef = db.collection("profiles").document(myUid)
+            val targetProfileRef = db.collection("profiles").document(targetUserId)
+
+            db.runTransaction { transaction ->
+                val mySnapshot = transaction.get(myProfileRef)
+                val targetSnapshot = transaction.get(targetProfileRef)
+
+                val myFollowing = (mySnapshot.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val targetFollowers = (targetSnapshot.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val targetFollowing = (targetSnapshot.get("followingList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val myFollowers = (mySnapshot.get("followersList") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+
+                val newMyFollowing = myFollowing.filter { it != targetUserId }
+                val newTargetFollowers = targetFollowers.filter { it != myUid }
+                val newTargetFollowing = targetFollowing.filter { it != myUid }
+                val newMyFollowers = myFollowers.filter { it != targetUserId }
+
+                val blockedList = config.blockedUserIds.toList()
+
+                transaction.set(
+                    myProfileRef,
+                    mapOf(
+                        "userId" to myUid,
+                        "followingList" to newMyFollowing,
+                        "followersList" to newMyFollowers,
+                        "followingCount" to newMyFollowing.size,
+                        "followersCount" to newMyFollowers.size,
+                        "blockedUserIds" to blockedList,
+                        "updatedAt" to System.currentTimeMillis()
+                    ),
+                    SetOptions.merge()
+                )
+
+                if (targetSnapshot.exists()) {
+                    transaction.update(
+                        targetProfileRef,
+                        mapOf(
+                            "followersList" to newTargetFollowers,
+                            "followingList" to newTargetFollowing,
+                            "followersCount" to newTargetFollowers.size,
+                            "followingCount" to newTargetFollowing.size,
+                            "updatedAt" to System.currentTimeMillis()
+                        )
+                    )
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Error blocking user", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun unblockUser(context: Context, targetUserId: String): Result<Unit> {
+        val currentUser = Firebase.auth.currentUser ?: return Result.failure(Exception("No autenticado"))
+        val myUid = currentUser.uid
+        return try {
+            val configStore = ApiConfigStore(context)
+            configStore.unblockUser(targetUserId)
+            val config = configStore.configFlow.first()
+            val db = getFirestore(context)
+            val myProfileRef = db.collection("profiles").document(myUid)
+
+            myProfileRef.set(
+                mapOf("blockedUserIds" to config.blockedUserIds.toList(), "updatedAt" to System.currentTimeMillis()),
+                SetOptions.merge()
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Error unblocking user", e)
+            Result.failure(e)
         }
     }
 

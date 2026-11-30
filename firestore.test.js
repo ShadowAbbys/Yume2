@@ -8,7 +8,7 @@ const {
 } = require("@firebase/rules-unit-testing");
 
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
-const DB_ID = "ai-studio-android-yume2-dbb69fb2-07bc-4aea-b6ff-aaef577ae9e3";
+const DB_ID = "ai-studio-android-yume2-025556ba-86a1-4ac9-8dfe-0e63d3ca51c9";
 const [EMULATOR_HOST, EMULATOR_PORT_STR] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
 const EMULATOR_PORT = parseInt(EMULATOR_PORT_STR, 10);
 

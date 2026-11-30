@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +57,7 @@ fun DeveloperOptionsSheet(
     forceJustAiOnLaunch: Boolean,
     onDismiss: () -> Unit,
     onTriggerJustAiEasterEgg: () -> Unit,
+    onTriggerStayInCharacterEasterEgg: () -> Unit,
     onForceJustAiOnLaunchChange: (Boolean) -> Unit,
     onDisableDeveloperMode: () -> Unit
 ) {
@@ -267,6 +269,47 @@ fun DeveloperOptionsSheet(
                                 modifier = Modifier.testTag("dev_force_just_ai_launch_switch")
                             )
                         }
+                    }
+
+                    HorizontalDivider(
+                        color = extended.subtleBorder.copy(alpha = 0.65f),
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+
+                    Text(
+                        text = stringResource(R.string.developer_easter_egg_stay_in_character_title),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    Text(
+                        text = stringResource(R.string.developer_easter_egg_stay_in_character_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Button(
+                        onClick = onTriggerStayInCharacterEasterEgg,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dev_trigger_stay_in_character_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.developer_trigger_stay_in_character_cta),
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

@@ -38,8 +38,8 @@ object VoiceBank {
             id = "sweet_soft",
             label = "Dulce y suave",
             subtitle = "Tono tierno, cercano y delicado",
-            pitch = 1.14f,
-            speechRate = 0.95f,
+            pitch = 1.18f,
+            speechRate = 0.94f,
             preferMale = false,
             deliveryHint = "Voz dulce, tierna, cercana y con calidez emocional."
         ),
@@ -47,8 +47,8 @@ object VoiceBank {
             id = "cheerful_youth",
             label = "Alegre y juvenil",
             subtitle = "Expresiva, rápida y con chispa",
-            pitch = 1.22f,
-            speechRate = 1.07f,
+            pitch = 1.28f,
+            speechRate = 1.11f,
             preferMale = false,
             deliveryHint = "Voz alegre, animada, juvenil y expresiva."
         ),
@@ -56,8 +56,8 @@ object VoiceBank {
             id = "calm_warm",
             label = "Cálida y serena",
             subtitle = "Pausada, natural y reconfortante",
-            pitch = 1.00f,
-            speechRate = 0.92f,
+            pitch = 0.96f,
+            speechRate = 0.89f,
             preferMale = false,
             deliveryHint = "Voz cálida, serena, natural y reconfortante."
         ),
@@ -65,8 +65,8 @@ object VoiceBank {
             id = "male_warm",
             label = "Masculina cercana",
             subtitle = "Tono medio-grave, amigable y seguro",
-            pitch = 0.84f,
-            speechRate = 0.98f,
+            pitch = 0.80f,
+            speechRate = 0.97f,
             preferMale = true,
             deliveryHint = "Voz masculina cercana, segura y natural."
         ),
@@ -74,8 +74,8 @@ object VoiceBank {
             id = "deep_mysterious",
             label = "Grave y misteriosa",
             subtitle = "Profunda, pausada y envolvente",
-            pitch = 0.74f,
-            speechRate = 0.89f,
+            pitch = 0.68f,
+            speechRate = 0.85f,
             preferMale = true,
             deliveryHint = "Voz profunda, grave, pausada e intrigante."
         ),
@@ -83,8 +83,8 @@ object VoiceBank {
             id = "ethereal_dreamy",
             label = "Etérea y pausada",
             subtitle = "Suave, soñadora y calmada",
-            pitch = 1.08f,
-            speechRate = 0.84f,
+            pitch = 1.10f,
+            speechRate = 0.80f,
             preferMale = false,
             deliveryHint = "Voz suave, pausada, soñadora y envolvente."
         )
@@ -100,6 +100,8 @@ object VoiceBank {
     fun getVoiceSummaryLabel(voiceMode: String, voicePresetId: String, voicePrompt: String): String {
         return if (voiceMode == VoiceConfigMode.PROMPT && voicePrompt.isNotBlank()) {
             "Prompt de voz personalizado"
+        } else if (voiceMode == VoiceConfigMode.PROMPT) {
+            "Prompt de voz"
         } else if (voicePresetId.startsWith(DEVICE_VOICE_PREFIX)) {
             "Voz del dispositivo"
         } else {
@@ -113,13 +115,28 @@ object VoiceBank {
         voicePrompt: String,
         availableVoices: List<DeviceVoiceOption>
     ): ResolvedTtsVoice {
-        if (voiceMode == VoiceConfigMode.PROMPT && voicePrompt.isNotBlank()) {
-            val lower = voicePrompt.lowercase(Locale.getDefault())
+        if (voiceMode == VoiceConfigMode.PROMPT) {
+            val trimmedPrompt = voicePrompt.trim()
+            if (trimmedPrompt.isBlank()) {
+                val matchedDevice = pickMatchingDeviceVoice(availableVoices, preferMale = null)
+                return ResolvedTtsVoice(
+                    pitch = 1.0f,
+                    speechRate = 0.98f,
+                    deviceVoiceName = matchedDevice?.voiceName,
+                    preferMale = null,
+                    displayLabel = "Prompt de voz",
+                    deliveryDirective = "Habla con naturalidad y expresividad en conversación."
+                )
+            }
+
+            val lower = trimmedPrompt.lowercase(Locale.getDefault())
             val hasMale = listOf(
-                "masculin", "hombre", "chico", "varonil", "caballero", "barítono", "baritono", "bajo"
+                "masculin", "hombre", "chico", "varonil", "caballero", "barítono", "baritono",
+                "bajo", "señor", "senor", "padr", "abuelo", "male", "man", "boy", "guy"
             ).any { lower.contains(it) }
             val hasFemale = listOf(
-                "femenin", "mujer", "chica", "femenina", "soprano", "dulce", "tierna", "anime", "kawaii"
+                "femenin", "mujer", "chica", "femenina", "soprano", "dulce", "tierna",
+                "anime", "kawaii", "señora", "senora", "niña", "nina", "female", "woman", "girl"
             ).any { lower.contains(it) }
 
             val preferMale: Boolean? = when {
@@ -129,22 +146,34 @@ object VoiceBank {
             }
 
             var pitch = when {
-                listOf("grave", "profund", "ronc", "oscur", "varonil").any { lower.contains(it) } -> 0.78f
-                hasMale && !hasFemale -> 0.85f
-                listOf("agud", "chill", "kawaii", "anime", "infantil", "pequeñ").any { lower.contains(it) } -> 1.22f
-                listOf("dulce", "tiern", "suave", "alegre", "juvenil").any { lower.contains(it) } -> 1.13f
+                listOf("muy grave", "ultra grave", "profund", "oscur", "demon", "monstru", "deep", "bass")
+                    .any { lower.contains(it) } -> 0.70f
+                listOf("grave", "ronc", "varonil", "serio", "seria", "autoritari", "low")
+                    .any { lower.contains(it) } -> 0.80f
+                hasMale && !hasFemale -> 0.84f
+                listOf("muy agud", "chill", "kawaii", "anime", "infantil", "pequeñ", "niña", "nina", "high pitch")
+                    .any { lower.contains(it) } -> 1.28f
+                listOf("agud", "juvenil", "alegre", "chispa", "brillante", "bright")
+                    .any { lower.contains(it) } -> 1.20f
+                listOf("dulce", "tiern", "suave", "cálid", "calid", "soft", "sweet")
+                    .any { lower.contains(it) } -> 1.14f
+                hasFemale && !hasMale -> 1.12f
                 else -> 1.0f
             }
 
-            if (listOf("susurr", "cálid", "calid").any { lower.contains(it) } && pitch > 1.0f) {
-                pitch = 1.06f
+            if (listOf("susurr", "íntim", "intim", "whisper").any { lower.contains(it) } && pitch > 1.0f) {
+                pitch = (pitch - 0.06f).coerceAtLeast(1.02f)
             }
 
             val speechRate = when {
-                listOf("muy lent", "susurr", "etérea", "eterea", "hipnótic").any { lower.contains(it) } -> 0.83f
-                listOf("lent", "pausad", "calmad", "seren", "tranquil", "relaj").any { lower.contains(it) } -> 0.90f
-                listOf("rápid", "rapid", "enérgic", "energic", "nervios", "aceler").any { lower.contains(it) } -> 1.12f
-                listOf("alegre", "animad", "chispa", "dinámic").any { lower.contains(it) } -> 1.05f
+                listOf("muy lent", "susurr", "etérea", "eterea", "hipnótic", "hipnotic", "soñador", "slowly")
+                    .any { lower.contains(it) } -> 0.80f
+                listOf("lent", "pausad", "calmad", "seren", "tranquil", "relaj", "calm", "slow", "soft")
+                    .any { lower.contains(it) } -> 0.88f
+                listOf("muy rápid", "muy rapid", "aceler", "hiper", "nervios", "eufor", "fast")
+                    .any { lower.contains(it) } -> 1.18f
+                listOf("rápid", "rapid", "enérgic", "energic", "alegre", "animad", "chispa", "dinámic", "energetic")
+                    .any { lower.contains(it) } -> 1.09f
                 else -> 0.98f
             }
 
@@ -154,8 +183,8 @@ object VoiceBank {
                 speechRate = speechRate.coerceIn(0.65f, 1.4f),
                 deviceVoiceName = matchedDevice?.voiceName,
                 preferMale = preferMale,
-                displayLabel = "Prompt: ${voicePrompt.trim().take(36)}",
-                deliveryDirective = "Adapta tu manera de hablar en la llamada a esta descripción vocal: ${voicePrompt.trim()}."
+                displayLabel = "Prompt: ${trimmedPrompt.take(36)}",
+                deliveryDirective = "Adapta tu manera de hablar en la llamada a esta descripción vocal: $trimmedPrompt."
             )
         }
 
@@ -172,8 +201,13 @@ object VoiceBank {
             )
         }
 
-        val preset = presets.firstOrNull { it.id == voicePresetId } ?: presets.first()
-        val matchedDevice = pickMatchingDeviceVoice(availableVoices, preset.preferMale)
+        val presetIndex = presets.indexOfFirst { it.id == voicePresetId }.let { if (it >= 0) it else 0 }
+        val preset = presets[presetIndex]
+        val matchedDevice = pickMatchingDeviceVoice(
+            voices = availableVoices,
+            preferMale = preset.preferMale,
+            variantIndex = presetIndex
+        )
         return ResolvedTtsVoice(
             pitch = preset.pitch,
             speechRate = preset.speechRate,
@@ -186,31 +220,66 @@ object VoiceBank {
 
     private fun pickMatchingDeviceVoice(
         voices: List<DeviceVoiceOption>,
-        preferMale: Boolean?
+        preferMale: Boolean?,
+        variantIndex: Int = 0
     ): DeviceVoiceOption? {
-        if (voices.isEmpty() || preferMale == null) return voices.firstOrNull()
-        return voices.firstOrNull { it.preferMale == preferMale } ?: voices.firstOrNull()
+        if (voices.isEmpty()) return null
+        if (preferMale == null) {
+            return voices[variantIndex.mod(voices.size)]
+        }
+        val exactMatches = voices.filter { it.preferMale == preferMale }
+        if (exactMatches.isNotEmpty()) {
+            return exactMatches[variantIndex.mod(exactMatches.size)]
+        }
+        val neutralMatches = voices.filter { it.preferMale == null }
+        if (neutralMatches.isNotEmpty()) {
+            return neutralMatches[variantIndex.mod(neutralMatches.size)]
+        }
+        return voices.first()
     }
 
     fun inferPreferMaleFromVoice(voice: Voice): Boolean? {
-        val nameLower = voice.name.lowercase(Locale.ROOT)
-        val featuresLower = voice.features.joinToString(" ").lowercase(Locale.ROOT)
+        return inferPreferMaleFromVoiceMetadata(
+            voiceName = voice.name,
+            features = voice.features.orEmpty()
+        )
+    }
+
+    fun inferPreferMaleFromVoiceMetadata(
+        voiceName: String,
+        features: Set<String> = emptySet()
+    ): Boolean? {
+        val nameLower = voiceName.lowercase(Locale.ROOT)
+        val featuresLower = features.joinToString(" ").lowercase(Locale.ROOT)
         val combined = "$nameLower $featuresLower"
+        val femaleMarkers = listOf(
+            "female", "woman", "mujer", "femenin",
+            "es-es-x-ana", "es-es-x-eea", "es-es-x-eec", "es-es-x-eee",
+            "es-us-x-sfb", "es-us-x-sfc", "es-us-x-esc",
+            "conchita", "lucia", "elena", "laura", "carmen", "paloma", "lupe", "penelope",
+            "-f-", "_f_", "#female", "f00"
+        )
+        val maleMarkers = listOf(
+            "male", "man", "hombre", "masculin",
+            "es-es-x-eed", "es-es-x-eef",
+            "es-us-x-sfd", "es-us-x-esd", "es-us-x-esf",
+            "enrique", "sergio", "miguel", "jorge", "diego", "carlos",
+            "-m-", "_m_", "#male", "m00"
+        )
         return when {
-            combined.contains("female") || combined.contains("woman") ||
-                combined.contains("es-es-x-ana") || combined.contains("es-us-x-sfb") ||
-                combined.contains("-f-") || combined.contains("f00") -> false
-            combined.contains("male") || combined.contains("man") ||
-                combined.contains("es-es-x-eed") || combined.contains("es-us-x-esd") ||
-                combined.contains("-m-") || combined.contains("m00") -> true
+            femaleMarkers.any { combined.contains(it) } -> false
+            maleMarkers.any { combined.contains(it) } -> true
             else -> null
         }
     }
 
     fun sanitizeForSpeech(rawText: String): String {
         return rawText
+            .replace(Regex("\\[STATS:[^\\]]+\\]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\[([^\\]]+)]\\(([^)]+)\\)"), "$1")
             .replace(Regex("\\*+"), "")
-            .replace(Regex("_+"), " ")
+            .replace(Regex("(?<=\\p{L}|\\p{N})_(?=\\p{L}|\\p{N})"), " ")
+            .replace("_", "")
             .replace("`", "")
             .replace("#", "")
             .replace(Regex("\\s+"), " ")

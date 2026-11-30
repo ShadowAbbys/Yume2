@@ -339,6 +339,20 @@ class ForumRepository(private val context: Context) {
             if (NetworkStatusHelper.isOffline(context)) {
                 return@withContext Result.failure(Exception("Sin conexión a internet. Conéctate para comentar."))
             }
+
+            val postSnap = postsCollection.document(postId).get().await()
+            val postAuthorId = postSnap.getString("authorId").orEmpty()
+            val config = configStore.configFlow.first()
+            if (config.blockedUserIds.contains(postAuthorId)) {
+                return@withContext Result.failure(Exception("No puedes comentar en esta publicación debido a restricciones de bloqueo."))
+            }
+            if (postAuthorId.isNotBlank() && postAuthorId != user.uid) {
+                val authorDoc = db.collection("profiles").document(postAuthorId).get().await()
+                val authorBlockedList = (authorDoc.get("blockedUserIds") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                if (authorBlockedList.contains(user.uid)) {
+                    return@withContext Result.failure(Exception("No puedes comentar en esta publicación debido a restricciones de bloqueo."))
+                }
+            }
             val author = resolveAuthorIdentity(user)
             val commentsRef = postsCollection.document(postId).collection("comments").document()
             val map = mapOf(

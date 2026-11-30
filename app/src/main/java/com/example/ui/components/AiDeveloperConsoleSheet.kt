@@ -449,6 +449,33 @@ fun AiDeveloperConsoleSheet(
                         },
                         label = { Text("Devoción eterna 200%") }
                     )
+                    AssistChip(
+                        onClick = {
+                            affection = 1500
+                            disgust = 0
+                            progress = 300
+                            stage = RelationshipStage.MORE_THAN_FRIENDS
+                        },
+                        label = { Text("Matrimonio 300%") }
+                    )
+                    AssistChip(
+                        onClick = {
+                            affection = 3000
+                            disgust = 0
+                            progress = 400
+                            stage = RelationshipStage.MORE_THAN_FRIENDS
+                        },
+                        label = { Text("Hijos 400%") }
+                    )
+                    AssistChip(
+                        onClick = {
+                            affection = 5000
+                            disgust = 0
+                            progress = 500
+                            stage = RelationshipStage.MORE_THAN_FRIENDS
+                        },
+                        label = { Text("Devoción absoluta 500%") }
+                    )
                 }
             }
 

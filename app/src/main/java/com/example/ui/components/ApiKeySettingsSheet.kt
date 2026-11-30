@@ -157,6 +157,7 @@ fun ApiKeySettingsSheet(
     mostUsedAiInfo: MostUsedAiInfo = MostUsedAiInfo("nexo", "Yume", 0),
     onRefreshMostUsedAi: () -> Unit = {},
     onTriggerJustAiEasterEgg: () -> Unit = {},
+    onTriggerStayInCharacterEasterEgg: () -> Unit = {},
     onForceJustAiOnLaunchChange: (Boolean) -> Unit = {},
     onDisableDeveloperMode: () -> Unit = {}
 ) {
@@ -2002,6 +2003,7 @@ fun ApiKeySettingsSheet(
             forceJustAiOnLaunch = currentConfig.forceJustAiOnLaunch,
             onDismiss = { showDeveloperOptionsSheet = false },
             onTriggerJustAiEasterEgg = onTriggerJustAiEasterEgg,
+            onTriggerStayInCharacterEasterEgg = onTriggerStayInCharacterEasterEgg,
             onForceJustAiOnLaunchChange = onForceJustAiOnLaunchChange,
             onDisableDeveloperMode = {
                 showDeveloperOptionsSheet = false

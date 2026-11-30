@@ -2,12 +2,17 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,15 +45,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -69,7 +77,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +98,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -108,6 +120,7 @@ import com.example.ui.components.GroupAvatar
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.NexoThemeTokens
+import com.example.voice.VoiceCallEngine
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -154,8 +167,29 @@ fun SharedChatScreen(
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val copiedMessage = stringResource(R.string.copied_to_clipboard)
+    val messageVoiceEngine = remember {
+        VoiceCallEngine(
+            context = context,
+            onTtsError = { errMsg ->
+                scope.launch { snackbarHostState.showSnackbar(errMsg) }
+            }
+        )
+    }
+    val speakingMessageKey by messageVoiceEngine.speakingKey.collectAsState()
+
+    DisposableEffect(room?.chatId) {
+        onDispose {
+            messageVoiceEngine.stopSpeaking()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            messageVoiceEngine.release()
+        }
+    }
 
     val localById = remember(localProfiles) { localProfiles.associateBy { it.id } }
     val roomAis = remember(room?.aiParticipants, localById) {
@@ -201,6 +235,21 @@ fun SharedChatScreen(
             val totalItems = displayedMessages.size + if (isSendingAi) 1 else 0
             if (totalItems > 0) {
                 listState.animateScrollToItem(totalItems - 1)
+            }
+        }
+    }
+
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            if (totalItems == 0 || !listState.canScrollForward) {
+                false
+            } else {
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+                val lastVisibleIndex = lastVisible?.index ?: -1
+                lastVisibleIndex < totalItems - 1 ||
+                    (lastVisible != null && lastVisible.offset + lastVisible.size > layoutInfo.viewportEndOffset + 120)
             }
         }
     }
@@ -742,8 +791,8 @@ fun SharedChatScreen(
                             )
                         } else {
                             val aiProfile = if (msg.isAi) {
-                                roomAisById[msg.senderPersonaId]
-                                    ?: localById[msg.senderPersonaId]
+                                localById[msg.senderPersonaId]
+                                    ?: roomAisById[msg.senderPersonaId]
                                     ?: AiProfileEntity(
                                         id = msg.senderPersonaId,
                                         name = msg.senderName.ifBlank { "IA" },
@@ -773,6 +822,8 @@ fun SharedChatScreen(
                                 null
                             }
                             val canModify = msg.isAi || msg.senderUid == myUid
+                            val sharedTtsKey = "shared_tts_${msg.id}"
+                            val isSharedSpeaking = msg.isAi && speakingMessageKey == sharedTtsKey
 
                             SharedIncomingBubble(
                                 message = msg,
@@ -785,6 +836,17 @@ fun SharedChatScreen(
                                 showAvatar = !nextIsSameSender,
                                 isSelected = selectedMessageId == msg.id,
                                 canEditOrDelete = canModify,
+                                isSpeakingTts = isSharedSpeaking,
+                                onToggleSpeak = if (msg.isAi && msg.content.isNotBlank()) {
+                                    {
+                                        messageVoiceEngine.toggleSpeakMessage(
+                                            messageKey = sharedTtsKey,
+                                            text = msg.content,
+                                            profile = aiProfile,
+                                            fallbackPersonaId = msg.senderPersonaId.ifBlank { "nexo" }
+                                        )
+                                    }
+                                } else null,
                                 onTap = {
                                     selectedMessageId = if (selectedMessageId == msg.id) null else msg.id
                                 },
@@ -799,6 +861,9 @@ fun SharedChatScreen(
                                 },
                                 onDelete = {
                                     selectedMessageId = null
+                                    if (isSharedSpeaking) {
+                                        messageVoiceEngine.stopSpeaking()
+                                    }
                                     onDeleteMessage(msg.id)
                                 }
                             )
@@ -813,6 +878,48 @@ fun SharedChatScreen(
                                 fallbackPersonaId = typingPersonaId ?: roomAis.firstOrNull()?.id ?: "nexo"
                             )
                         }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showScrollToBottom,
+                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.85f, animationSpec = tween(180)),
+                exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.85f, animationSpec = tween(150)),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        bottom = innerPadding.calculateBottomPadding() + 14.dp,
+                        end = 16.dp
+                    )
+            ) {
+                Surface(
+                    onClick = {
+                        val totalItems = listState.layoutInfo.totalItemsCount
+                        if (totalItems > 0) {
+                            scope.launch {
+                                listState.animateScrollToItem(totalItems - 1)
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, extended.subtleBorder.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .testTag("shared_scroll_to_bottom_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = stringResource(R.string.scroll_to_latest_cd),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(26.dp)
+                        )
                     }
                 }
             }
@@ -998,6 +1105,8 @@ private fun SharedIncomingBubble(
     showAvatar: Boolean,
     isSelected: Boolean,
     canEditOrDelete: Boolean,
+    isSpeakingTts: Boolean = false,
+    onToggleSpeak: (() -> Unit)? = null,
     onTap: () -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
@@ -1029,7 +1138,7 @@ private fun SharedIncomingBubble(
         }
         Row(
             verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (showAvatar) {
                 if (message.isAi) {
@@ -1053,11 +1162,14 @@ private fun SharedIncomingBubble(
 
             Box(
                 modifier = Modifier
-                    .widthIn(max = 320.dp)
+                    .weight(1f, fill = false)
+                    .widthIn(max = 304.dp)
                     .clip(shape)
                     .background(extended.bubbleIncoming.copy(alpha = extended.chatBubbleOpacity))
                     .then(
-                        if (!extended.chatWallpaperPath.isNullOrBlank() || extended.chatBubbleOpacity < 0.99f) {
+                        if (isSpeakingTts) {
+                            Modifier.border(1.4.dp, MaterialTheme.colorScheme.primary, shape)
+                        } else if (!extended.chatWallpaperPath.isNullOrBlank() || extended.chatBubbleOpacity < 0.99f) {
                             Modifier.border(0.75.dp, extended.subtleBorder.copy(alpha = 0.5f), shape)
                         } else {
                             Modifier
@@ -1086,6 +1198,59 @@ private fun SharedIncomingBubble(
                     )
                 }
             }
+
+            if (message.isAi && message.content.isNotBlank() && onToggleSpeak != null) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onToggleSpeak)
+                        .testTag("shared_listen_ai_message_${message.id}")
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isSpeakingTts) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                        },
+                        border = BorderStroke(
+                            0.8.dp,
+                            if (isSpeakingTts) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                extended.subtleBorder.copy(alpha = 0.7f)
+                            }
+                        ),
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isSpeakingTts) {
+                                    Icons.Rounded.Stop
+                                } else {
+                                    Icons.AutoMirrored.Rounded.VolumeUp
+                                },
+                                contentDescription = stringResource(
+                                    if (isSpeakingTts) {
+                                        R.string.ai_stop_listening_message_cd
+                                    } else {
+                                        R.string.ai_listen_message_cd
+                                    }
+                                ),
+                                tint = if (isSpeakingTts) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
         AnimatedVisibility(visible = isSelected) {
             Box(modifier = Modifier.padding(start = 36.dp)) {
@@ -1093,6 +1258,9 @@ private fun SharedIncomingBubble(
                     timestamp = message.createdAt,
                     isEdited = message.edited,
                     canEditOrDelete = canEditOrDelete,
+                    showListenAction = message.isAi && message.content.isNotBlank() && onToggleSpeak != null,
+                    isListening = isSpeakingTts,
+                    onListenToggle = onToggleSpeak,
                     onCopy = onCopy,
                     onEdit = onEdit,
                     onDelete = onDelete
@@ -1173,6 +1341,9 @@ private fun SharedMessageMetadataBar(
     timestamp: Long,
     isEdited: Boolean,
     canEditOrDelete: Boolean,
+    showListenAction: Boolean = false,
+    isListening: Boolean = false,
+    onListenToggle: (() -> Unit)? = null,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -1194,6 +1365,33 @@ private fun SharedMessageMetadataBar(
                 .align(Alignment.CenterVertically)
                 .padding(end = 2.dp)
         )
+        if (showListenAction && onListenToggle != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onListenToggle)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    imageVector = if (isListening) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = stringResource(
+                        if (isListening) R.string.ai_stop_listening_message_cd else R.string.ai_listen_message_cd
+                    ),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = stringResource(
+                        if (isListening) R.string.ai_stop_listening_message else R.string.ai_listen_message
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),

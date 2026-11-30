@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.AlertDialog
@@ -80,6 +82,8 @@ fun AssistantsScreen(
     onCreateGroup: () -> Unit,
     onEditProfile: (AiProfileEntity) -> Unit,
     onDeleteProfile: (AiProfileEntity) -> Unit = {},
+    onExportProfile: (AiProfileEntity) -> Unit = {},
+    onImportProfile: () -> Unit = {},
     onStartChatWithProfile: (AiProfileEntity) -> Unit,
     onCallProfile: (AiProfileEntity) -> Unit = {},
     onOpenMacroPermissions: () -> Unit = {},
@@ -144,30 +148,52 @@ fun AssistantsScreen(
 
             if (activeSubTab == AssistantsSubTab.PERSONAS) {
                 val hasNewDraft = com.example.data.local.AiProfileDraft.NEW_DRAFT_KEY in draftKeys
-                Button(
-                    onClick = onCreateNewAi,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    ),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .height(44.dp)
-                        .testTag("create_ai_profile_button")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (hasNewDraft) {
-                            "${stringResource(R.string.create_ai)} • ${stringResource(R.string.ai_draft_badge)}"
-                        } else {
-                            stringResource(R.string.create_ai)
-                        }
-                    )
+                    OutlinedButton(
+                        onClick = onImportProfile,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .height(44.dp)
+                            .testTag("import_ai_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FileUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(text = stringResource(R.string.ai_import_character))
+                    }
+
+                    Button(
+                        onClick = onCreateNewAi,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .height(44.dp)
+                            .testTag("create_ai_profile_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (hasNewDraft) {
+                                "${stringResource(R.string.create_ai)} • ${stringResource(R.string.ai_draft_badge)}"
+                            } else {
+                                stringResource(R.string.create_ai)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -544,6 +570,23 @@ fun AssistantsScreen(
                                     text = stringResource(R.string.customize_ai),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            FilledTonalIconButton(
+                                onClick = { onExportProfile(profile) },
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("export_assistant_${profile.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FileDownload,
+                                    contentDescription = stringResource(R.string.ai_export_character),
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
 

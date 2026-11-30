@@ -169,6 +169,7 @@ data class ApiConfig(
     val lastUsernameChangedAt: Long = 0L,
     val unlockedAchievements: List<String> = emptyList(),
     val deliveredMilestonePromptKeys: Set<String> = emptySet(),
+    val blockedUserIds: Set<String> = emptySet(),
     val clientUpdatedAt: Long = 0L
 ) {
     val hasApiKey: Boolean
@@ -242,8 +243,10 @@ class ApiConfigStore(private val context: Context) {
         val LAST_USERNAME_CHANGED_AT = longPreferencesKey("last_username_changed_at")
         val UNLOCKED_ACHIEVEMENTS = stringPreferencesKey("unlocked_achievements")
         val DELIVERED_MILESTONE_PROMPT_KEYS = stringPreferencesKey("delivered_milestone_prompt_keys")
+        val BLOCKED_USER_IDS = stringPreferencesKey("blocked_user_ids")
         val CONFIG_CLIENT_UPDATED_AT = longPreferencesKey("config_client_updated_at")
         val AI_EDITOR_DRAFTS_JSON = stringPreferencesKey("ai_editor_drafts_json")
+        val HAS_PENDING_CLOUD_SYNC = booleanPreferencesKey("has_pending_cloud_sync")
     }
 
     val aiEditorDraftsFlow: Flow<Map<String, com.example.data.local.AiProfileDraft>> =
@@ -350,6 +353,10 @@ class ApiConfigStore(private val context: Context) {
                 decodeStringList(prefs[Keys.UNLOCKED_ACHIEVEMENTS])
             ),
             deliveredMilestonePromptKeys = decodeStringList(prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS])
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toSet(),
+            blockedUserIds = decodeStringList(prefs[Keys.BLOCKED_USER_IDS])
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
                 .toSet(),
@@ -711,11 +718,40 @@ class ApiConfigStore(private val context: Context) {
         }
     }
 
+    suspend fun unmarkBuiltInPersonaDeleted(personaId: String) {
+        val clean = personaId.trim()
+        if (clean.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = (prefs[Keys.DELETED_BUILT_IN_PERSONA_IDS] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            if (current.remove(clean)) {
+                prefs[Keys.DELETED_BUILT_IN_PERSONA_IDS] = current.joinToString(",")
+                prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+            }
+        }
+    }
+
     suspend fun bumpClientUpdatedAt(timestampMillis: Long = System.currentTimeMillis()) {
         context.dataStore.edit { prefs ->
             prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = timestampMillis
         }
     }
+
+    suspend fun setPendingCloudSync(pending: Boolean) {
+        context.dataStore.edit { prefs ->
+            if (pending) {
+                prefs[Keys.HAS_PENDING_CLOUD_SYNC] = true
+            } else {
+                prefs.remove(Keys.HAS_PENDING_CLOUD_SYNC)
+            }
+        }
+    }
+
+    suspend fun hasPendingCloudSync(): Boolean =
+        context.dataStore.data.first()[Keys.HAS_PENDING_CLOUD_SYNC] ?: false
 
     suspend fun recordCurrentAppVersion(versionCode: Int, versionName: String) {
         context.dataStore.edit { prefs ->
@@ -1001,6 +1037,24 @@ class ApiConfigStore(private val context: Context) {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
                 com.example.util.LocalePreferenceHelper.applyAppLocale(context, lang.tag)
             }
+        }
+    }
+
+    suspend fun blockUser(targetUserId: String) {
+        if (targetUserId.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.BLOCKED_USER_IDS]).toSet()
+            val updated = current + targetUserId
+            prefs[Keys.BLOCKED_USER_IDS] = encodeStringList(updated.toList())
+        }
+    }
+
+    suspend fun unblockUser(targetUserId: String) {
+        if (targetUserId.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.BLOCKED_USER_IDS]).toSet()
+            val updated = current - targetUserId
+            prefs[Keys.BLOCKED_USER_IDS] = encodeStringList(updated.toList())
         }
     }
 

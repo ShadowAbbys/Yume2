@@ -11,6 +11,8 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import com.example.data.local.AiProfileEntity
+import com.example.data.local.VoiceConfigMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,19 +22,45 @@ import java.util.UUID
 class VoiceCallEngine(
     context: Context,
     private val onSpeechResult: (String) -> Unit = {},
-    private val onSpeechError: (String) -> Unit = {}
+    private val onSpeechError: (String) -> Unit = {},
+    private val onTtsError: (String) -> Unit = {}
 ) {
+    private data class PendingSpeakRequest(
+        val text: String,
+        val voiceMode: String,
+        val voicePresetId: String,
+        val voicePrompt: String,
+        val speakKey: String?
+    )
+
+    private data class ActiveSpeakAttempt(
+        val utteranceId: String,
+        val cleanText: String,
+        val pitch: Float,
+        val speechRate: Float,
+        val speakKey: String?,
+        val usedCustomDeviceVoice: Boolean,
+        val hasRetriedFallback: Boolean
+    )
+
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var ttsInitFailed = false
+    private var defaultEngineVoice: Voice? = null
+    private var activeAttempt: ActiveSpeakAttempt? = null
+    private var pendingSpeakRequest: PendingSpeakRequest? = null
 
     private val _isTtsReady = MutableStateFlow(false)
     val isTtsReady: StateFlow<Boolean> = _isTtsReady.asStateFlow()
 
     private val _isSpeaking = MutableStateFlow(false)
     val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+
+    private val _speakingKey = MutableStateFlow<String?>(null)
+    val speakingKey: StateFlow<String?> = _speakingKey.asStateFlow()
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -52,54 +80,161 @@ class VoiceCallEngine(
     private fun initTextToSpeech() {
         tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                ttsInitFailed = false
                 val engine = tts ?: return@TextToSpeech
-                val spanishLocale = Locale("es", "ES")
+                val spanishLocale = Locale.forLanguageTag("es-ES")
                 val langRes = engine.setLanguage(spanishLocale)
                 if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
                     engine.setLanguage(Locale.getDefault())
                 }
+                defaultEngineVoice = runCatching { engine.defaultVoice }.getOrNull()
 
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        _isSpeaking.value = true
+                        val current = activeAttempt
+                        if (current != null && (utteranceId == null || utteranceId == current.utteranceId)) {
+                            _isSpeaking.value = true
+                            _speakingKey.value = current.speakKey
+                        }
                     }
 
                     override fun onDone(utteranceId: String?) {
-                        _isSpeaking.value = false
+                        val current = activeAttempt
+                        if (current != null && (utteranceId == null || utteranceId == current.utteranceId)) {
+                            activeAttempt = null
+                            _isSpeaking.value = false
+                            _speakingKey.value = null
+                        }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        _isSpeaking.value = false
+                        handleUtteranceError(utteranceId)
                     }
 
                     override fun onError(utteranceId: String?, errorCode: Int) {
-                        _isSpeaking.value = false
+                        handleUtteranceError(utteranceId)
                     }
                 })
 
                 loadDeviceVoices(engine)
                 _isTtsReady.value = true
+
+                pendingSpeakRequest?.let { pending ->
+                    pendingSpeakRequest = null
+                    mainHandler.post {
+                        speak(
+                            text = pending.text,
+                            voiceMode = pending.voiceMode,
+                            voicePresetId = pending.voicePresetId,
+                            voicePrompt = pending.voicePrompt,
+                            muted = false,
+                            speakKey = pending.speakKey
+                        )
+                    }
+                }
             } else {
+                ttsInitFailed = true
                 _isTtsReady.value = false
+                if (pendingSpeakRequest != null) {
+                    pendingSpeakRequest = null
+                    _speakingKey.value = null
+                    _isSpeaking.value = false
+                    mainHandler.post {
+                        onTtsError("No se pudo inicializar el motor de voz en este dispositivo")
+                    }
+                }
             }
         }
     }
 
+    private fun handleUtteranceError(utteranceId: String?) {
+        val current = activeAttempt ?: return
+        if (utteranceId != null && utteranceId != current.utteranceId) return
+
+        if (current.usedCustomDeviceVoice && !current.hasRetriedFallback) {
+            mainHandler.post {
+                val engine = tts ?: run {
+                    activeAttempt = null
+                    _isSpeaking.value = false
+                    _speakingKey.value = null
+                    onTtsError("No se pudo reproducir la voz de la IA")
+                    return@post
+                }
+                applyFallbackDefaultVoice(engine)
+                engine.setPitch(current.pitch)
+                engine.setSpeechRate(current.speechRate)
+                val retryId = UUID.randomUUID().toString()
+                activeAttempt = current.copy(
+                    utteranceId = retryId,
+                    usedCustomDeviceVoice = false,
+                    hasRetriedFallback = true
+                )
+                _speakingKey.value = current.speakKey
+                _isSpeaking.value = true
+                val res = engine.speak(current.cleanText, TextToSpeech.QUEUE_FLUSH, Bundle(), retryId)
+                if (res == TextToSpeech.ERROR) {
+                    activeAttempt = null
+                    _isSpeaking.value = false
+                    _speakingKey.value = null
+                    onTtsError("No se pudo reproducir la voz de la IA")
+                }
+            }
+            return
+        }
+
+        activeAttempt = null
+        _isSpeaking.value = false
+        _speakingKey.value = null
+        mainHandler.post {
+            onTtsError("No se pudo reproducir la voz de la IA")
+        }
+    }
+
+    private fun applyFallbackDefaultVoice(engine: TextToSpeech) {
+        val safeDefault = defaultEngineVoice?.takeIf {
+            !it.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+        }
+        val fallbackLocal = rawVoicesMap.values.firstOrNull { !it.isNetworkConnectionRequired }
+        val chosen = safeDefault ?: fallbackLocal
+        if (chosen != null) {
+            val res = runCatching { engine.setVoice(chosen) }.getOrDefault(TextToSpeech.ERROR)
+            if (res == TextToSpeech.SUCCESS) return
+        }
+        val spanishLocale = Locale.forLanguageTag("es-ES")
+        val langRes = engine.setLanguage(spanishLocale)
+        if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+            engine.setLanguage(Locale.getDefault())
+        }
+    }
+
     private fun loadDeviceVoices(engine: TextToSpeech) {
-        val voices = runCatching { engine.voices?.toList().orEmpty() }.getOrDefault(emptyList())
-        if (voices.isEmpty()) {
+        val allVoices = runCatching { engine.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+        if (allVoices.isEmpty()) {
             _availableVoices.value = emptyList()
             return
         }
 
-        val spanishVoices = voices.filter {
+        val installedVoices = allVoices.filter { voice ->
+            !voice.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+        }.ifEmpty { allVoices }
+
+        val spanishVoices = installedVoices.filter {
             it.locale.language.equals("es", ignoreCase = true) && !it.isNetworkConnectionRequired
         }.ifEmpty {
-            voices.filter { it.locale.language.equals("es", ignoreCase = true) }
+            installedVoices.filter { it.locale.language.equals("es", ignoreCase = true) }
         }.ifEmpty {
-            voices.take(6)
-        }.distinctBy { it.name }.take(10)
+            installedVoices.filter { !it.isNetworkConnectionRequired }
+        }.ifEmpty {
+            installedVoices
+        }
+            .distinctBy { it.name }
+            .sortedWith(
+                compareBy<Voice> { it.isNetworkConnectionRequired }
+                    .thenBy { it.latency }
+                    .thenBy { it.name }
+            )
+            .take(10)
 
         rawVoicesMap = spanishVoices.associateBy { it.name }
         _availableVoices.value = spanishVoices.mapIndexed { idx, voice ->
@@ -124,15 +259,30 @@ class VoiceCallEngine(
         voiceMode: String,
         voicePresetId: String,
         voicePrompt: String,
-        muted: Boolean = false
+        muted: Boolean = false,
+        speakKey: String? = null
     ) {
         val cleanText = VoiceBank.sanitizeForSpeech(text)
         if (muted || cleanText.isBlank()) {
-            _isSpeaking.value = false
+            stopSpeaking()
             return
         }
-        val engine = tts ?: return
-        if (!_isTtsReady.value) return
+        if (ttsInitFailed) {
+            onTtsError("No se pudo inicializar el motor de voz en este dispositivo")
+            return
+        }
+        val engine = tts
+        if (engine == null || !_isTtsReady.value) {
+            pendingSpeakRequest = PendingSpeakRequest(
+                text = cleanText,
+                voiceMode = voiceMode,
+                voicePresetId = voicePresetId,
+                voicePrompt = voicePrompt,
+                speakKey = speakKey
+            )
+            _speakingKey.value = speakKey
+            return
+        }
 
         val resolved = VoiceBank.resolveTtsParams(
             voiceMode = voiceMode,
@@ -141,21 +291,85 @@ class VoiceCallEngine(
             availableVoices = _availableVoices.value
         )
 
+        var usedCustomDeviceVoice = false
         resolved.deviceVoiceName?.let { voiceName ->
             rawVoicesMap[voiceName]?.let { deviceVoice ->
-                runCatching { engine.voice = deviceVoice }
+                val setRes = runCatching { engine.setVoice(deviceVoice) }.getOrDefault(TextToSpeech.ERROR)
+                usedCustomDeviceVoice = (setRes == TextToSpeech.SUCCESS)
             }
         }
+        if (!usedCustomDeviceVoice) {
+            applyFallbackDefaultVoice(engine)
+        }
+
         engine.setPitch(resolved.pitch)
         engine.setSpeechRate(resolved.speechRate)
 
         val utteranceId = UUID.randomUUID().toString()
-        engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+        activeAttempt = ActiveSpeakAttempt(
+            utteranceId = utteranceId,
+            cleanText = cleanText,
+            pitch = resolved.pitch,
+            speechRate = resolved.speechRate,
+            speakKey = speakKey,
+            usedCustomDeviceVoice = usedCustomDeviceVoice,
+            hasRetriedFallback = false
+        )
+        _speakingKey.value = speakKey
+        _isSpeaking.value = true
+        val res = engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId)
+        if (res == TextToSpeech.ERROR) {
+            if (usedCustomDeviceVoice) {
+                applyFallbackDefaultVoice(engine)
+                engine.setPitch(resolved.pitch)
+                engine.setSpeechRate(resolved.speechRate)
+                val retryId = UUID.randomUUID().toString()
+                activeAttempt = activeAttempt?.copy(
+                    utteranceId = retryId,
+                    usedCustomDeviceVoice = false,
+                    hasRetriedFallback = true
+                )
+                val retryRes = engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, Bundle(), retryId)
+                if (retryRes != TextToSpeech.ERROR) return
+            }
+            activeAttempt = null
+            _speakingKey.value = null
+            _isSpeaking.value = false
+            onTtsError("No se pudo reproducir la voz de la IA")
+        }
+    }
+
+    fun toggleSpeakMessage(
+        messageKey: String,
+        text: String,
+        profile: AiProfileEntity?,
+        fallbackPersonaId: String = "nexo"
+    ) {
+        if (_speakingKey.value == messageKey && (_isSpeaking.value || pendingSpeakRequest != null)) {
+            stopSpeaking()
+            return
+        }
+        val voiceMode = profile?.voiceMode?.ifBlank { VoiceConfigMode.BANK } ?: VoiceConfigMode.BANK
+        val voicePresetId = profile?.voicePresetId?.ifBlank {
+            VoiceBank.defaultPresetForProfile(fallbackPersonaId)
+        } ?: VoiceBank.defaultPresetForProfile(fallbackPersonaId)
+        val voicePrompt = profile?.voicePrompt.orEmpty()
+        speak(
+            text = text,
+            voiceMode = voiceMode,
+            voicePresetId = voicePresetId,
+            voicePrompt = voicePrompt,
+            muted = false,
+            speakKey = messageKey
+        )
     }
 
     fun stopSpeaking() {
+        pendingSpeakRequest = null
+        activeAttempt = null
         runCatching { tts?.stop() }
         _isSpeaking.value = false
+        _speakingKey.value = null
     }
 
     fun isSpeechRecognitionAvailable(): Boolean =

@@ -16,7 +16,10 @@ data class SharedAiParticipant(
     val behaviorInstructions: String = "",
     val responseStyle: String = ResponseStyle.BALANCED,
     val avatarType: String = AvatarPreset.ORB,
-    val avatarPath: String? = null
+    val avatarPath: String? = null,
+    val voiceMode: String = VoiceConfigMode.BANK,
+    val voicePresetId: String = "sweet_soft",
+    val voicePrompt: String = ""
 ) {
     fun displayName(): String = nickname.trim().ifBlank { name }
 
@@ -44,6 +47,9 @@ data class SharedAiParticipant(
             responseStyle = responseStyle.ifBlank { ResponseStyle.BALANCED },
             avatarType = safeAvatarType,
             avatarPath = safeRemoteAvatar,
+            voiceMode = voiceMode.ifBlank { VoiceConfigMode.BANK },
+            voicePresetId = voicePresetId.ifBlank { "sweet_soft" },
+            voicePrompt = voicePrompt,
             isBuiltIn = false
         )
     }
@@ -58,6 +64,9 @@ data class SharedAiParticipant(
         put("behaviorInstructions", behaviorInstructions)
         put("responseStyle", responseStyle)
         put("avatarType", avatarType)
+        put("voiceMode", voiceMode)
+        put("voicePresetId", voicePresetId)
+        put("voicePrompt", voicePrompt)
         avatarPath.takePortableAvatar()?.let {
             put("avatarPath", it)
         }
@@ -78,7 +87,10 @@ data class SharedAiParticipant(
                 it.startsWith("http://", ignoreCase = true) ||
                     it.startsWith("https://", ignoreCase = true) ||
                     (it.startsWith("data:image/", ignoreCase = true) && it.length <= 130_000)
-            }
+            },
+            voiceMode = profile.voiceMode,
+            voicePresetId = profile.voicePresetId,
+            voicePrompt = profile.voicePrompt
         )
 
         fun fromMap(map: Map<*, *>): SharedAiParticipant = SharedAiParticipant(
@@ -91,7 +103,10 @@ data class SharedAiParticipant(
             behaviorInstructions = map["behaviorInstructions"] as? String ?: "",
             responseStyle = map["responseStyle"] as? String ?: ResponseStyle.BALANCED,
             avatarType = map["avatarType"] as? String ?: AvatarPreset.ORB,
-            avatarPath = map["avatarPath"] as? String
+            avatarPath = map["avatarPath"] as? String,
+            voiceMode = (map["voiceMode"] as? String)?.takeIf { it.isNotBlank() } ?: VoiceConfigMode.BANK,
+            voicePresetId = (map["voicePresetId"] as? String)?.takeIf { it.isNotBlank() } ?: "sweet_soft",
+            voicePrompt = map["voicePrompt"] as? String ?: ""
         )
     }
 }

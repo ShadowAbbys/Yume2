@@ -42,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -73,6 +75,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +88,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
@@ -102,6 +108,7 @@ import com.example.data.preferences.ApiConfig
 import com.example.data.repository.DefaultAiProfiles
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.theme.NexoThemeTokens
+import com.example.voice.VoiceCallEngine
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -131,13 +138,42 @@ fun VisualNovelScreen(
         it.id == conversation?.personaId
     } ?: DefaultAiProfiles.defaults.first()
     val extended = NexoThemeTokens.colors
+    val context = LocalContext.current
+    val vnVoiceEngine = remember {
+        VoiceCallEngine(
+            context = context,
+            onTtsError = { err ->
+                android.widget.Toast.makeText(context, err, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+    val speakingKey by vnVoiceEngine.speakingKey.collectAsState()
 
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showRestartConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
 
+    LaunchedEffect(isGenerating) {
+        if (isGenerating) {
+            vnVoiceEngine.stopSpeaking()
+        }
+    }
+
+    DisposableEffect(conversation?.id) {
+        onDispose {
+            vnVoiceEngine.stopSpeaking()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            vnVoiceEngine.release()
+        }
+    }
+
     BackHandler(enabled = showBackButton) {
+        vnVoiceEngine.stopSpeaking()
         onBackClick()
     }
 
@@ -603,6 +639,69 @@ fun VisualNovelScreen(
                                     .padding(start = 10.dp)
                                     .weight(1f, fill = false)
                             )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+
+                        if (!isGenerating && latestBeat != null && latestBeat.content.isNotBlank()) {
+                            val vnTtsKey = "vn_beat_${latestBeat.id}"
+                            val isBeatSpeaking = speakingKey == vnTtsKey
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isBeatSpeaking) {
+                                    moodAccent
+                                } else {
+                                    moodAccent.copy(alpha = 0.14f)
+                                },
+                                modifier = Modifier
+                                    .padding(start = 8.dp)
+                                    .minimumInteractiveComponentSize()
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        vnVoiceEngine.toggleSpeakMessage(
+                                            messageKey = vnTtsKey,
+                                            text = latestBeat.content,
+                                            profile = profile,
+                                            fallbackPersonaId = profile.id
+                                        )
+                                    }
+                                    .testTag("vn_listen_message_button")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isBeatSpeaking) {
+                                            Icons.Rounded.Stop
+                                        } else {
+                                            Icons.AutoMirrored.Rounded.VolumeUp
+                                        },
+                                        contentDescription = stringResource(
+                                            if (isBeatSpeaking) {
+                                                R.string.ai_stop_listening_message_cd
+                                            } else {
+                                                R.string.ai_listen_message_cd
+                                            }
+                                        ),
+                                        tint = if (isBeatSpeaking) Color.White else moodAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(
+                                            if (isBeatSpeaking) {
+                                                R.string.ai_stop_listening_message
+                                            } else {
+                                                R.string.ai_listen_message
+                                            }
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isBeatSpeaking) Color.White else moodAccent
+                                    )
+                                }
+                            }
                         }
                     }
 

@@ -236,7 +236,7 @@
     <string name="call_type_fallback_hint">O escribe aquí para hablar en la llamada…</string>
     <string name="call_mic_permission_needed">Se necesita permiso de micrófono para usar tu voz (también puedes escribir abajo).</string>
 
-    <string name="voice_settings_title">Voz para llamadas</string>
+    <string name="voice_settings_title">Voz para llamadas y mensajes</string>
     <string name="voice_mode_bank">Banco de voces</string>
     <string name="voice_mode_prompt">Prompt de voz</string>
     <string name="voice_bank_label">Elige una voz del banco</string>
@@ -736,10 +736,12 @@
     <string name="voice_preview_label">Nota de voz lista</string>
     <string name="voice_speed_desc">Velocidad de reproducción</string>
     <string name="voice_discard_preview">Descartar nota de voz</string>
+    <string name="scroll_to_latest_cd">Bajar al mensaje más reciente</string>
 
     <!-- Easter Egg & Developer Options -->
     <string name="easter_egg_just_ai_format">Just %1$s</string>
     <string name="easter_egg_ok_label">OK</string>
+    <string name="easter_egg_stay_in_character_cd">Imagen Easter egg Stay in character</string>
     <string name="profile_developer_title">Acceso desarrollador</string>
     <string name="profile_developer_locked_subtitle">Ingresa con credenciales de desarrollador para habilitar Developer options en Ajustes</string>
     <string name="profile_developer_unlocked_subtitle">Developer options está activo en Ajustes</string>
@@ -762,6 +764,9 @@
     <string name="developer_trigger_just_ai_cta">Activar \"Just %1$s\"</string>
     <string name="developer_force_just_ai_launch_title">Forzar al abrir la app</string>
     <string name="developer_force_just_ai_launch_desc">Muestra este Easter egg en cada apertura (100% en lugar de 1 en 20)</string>
+    <string name="developer_easter_egg_stay_in_character_title">Stay in character</string>
+    <string name="developer_easter_egg_stay_in_character_desc">Al abrir la app existe una probabilidad del 5%% de mostrar esta imagen centrada en pantalla y ocultarla a los 2,5 segundos.</string>
+    <string name="developer_trigger_stay_in_character_cta">Activar \"Stay in character\"</string>
     <string name="developer_disable_mode_cta">Desactivar modo desarrollador</string>
     <string name="developer_verified_badge_cd">Ticket de verificación de desarrollador</string>
     <string name="developer_verified_pill">Desarrollador</string>
@@ -769,7 +774,18 @@
     <string name="developer_verified_dialog_body_named">%1$s es desarrollador oficial de YumeChat. Este ticket amarillo confirma que pertenece al equipo de desarrollo de la aplicación.</string>
     <string name="developer_verified_dialog_body_generic">Esta cuenta pertenece a un desarrollador oficial de YumeChat. Este ticket amarillo confirma que forma parte del equipo de desarrollo de la aplicación.</string>
     <string name="developer_verified_dialog_ok">Entendido</string>
-    <string name="ai_console_nsfw_filter_label">Filtro NSFW en consola IA</string>
+    <string name="profile_more_options_cd">Más opciones del perfil</string>
+    <string name="profile_block_user">Bloquear usuario</string>
+    <string name="profile_unblock_user">Desbloquear usuario</string>
+    <string name="profile_block_confirm_title">¿Estás seguro de bloquear a este usuario?</string>
+    <string name="profile_block_confirm_body">Al bloquear a este usuario, no verás sus publicaciones y no podrá comentar en tus publicaciones ni seguirte en YumeFeed.</string>
+    <string name="profile_block_confirm_cta">Bloquear</string>
+    <string name="profile_unblock_confirm_title">¿Estás seguro de desbloquear a este usuario?</string>
+    <string name="profile_unblock_confirm_body">Podrás volver a ver sus publicaciones y podrá interactuar contigo.</string>
+    <string name="profile_unblock_confirm_cta">Desbloquear</string>
+    <string name="profile_blocked_toast">Usuario bloqueado</string>
+    <string name="profile_unblocked_toast">Usuario desbloqueado</string>
+    <string name="ai_console_nsfw_filter_label">Quitar filtro NSFW</string>
     <string name="ai_console_nsfw_filter_sub">Habilita o deshabilita restricciones de contenido maduro en las respuestas de la IA</string>
     <string name="stats_milestone_300_title">300% de Afecto · Almas Gemelas</string>
     <string name="stats_milestone_300_desc">¡Has alcanzado el 300%% con %1$s! Su amor y entrega son incondicionales, considerándote su alma gemela.</string>
@@ -834,4 +850,16 @@
     <string name="ai_draft_discard_cta">Descartar</string>
     <string name="ai_draft_saved_toast">Borrador guardado automáticamente</string>
     <string name="ai_draft_badge">Borrador</string>
+
+    <!-- AI Message Voice Playback -->
+    <string name="ai_listen_message">Escuchar</string>
+    <string name="ai_stop_listening_message">Detener</string>
+    <string name="ai_listen_message_cd">Escuchar mensaje con la voz de la IA</string>
+    <string name="ai_stop_listening_message_cd">Detener reproducción de voz</string>
+    <string name="ai_tts_unavailable">No se pudo inicializar el motor de voz en este dispositivo</string>
+    <string name="ai_tts_play_error">No se pudo reproducir la voz de la IA</string>
+    <string name="inbox_cloud_syncing">Sincronizando tus chats desde la nube…</string>
+    <string name="inbox_cloud_sync_retry">Reintentar</string>
+    <string name="ai_export_character">Exportar IA</string>
+    <string name="ai_import_character">Importar IA</string>
 </resources>

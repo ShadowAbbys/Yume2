@@ -15,6 +15,7 @@ import com.example.data.local.CalendarEventEntity
 import com.example.data.local.ConversationEntity
 import com.example.data.local.EasterEggLogic
 import com.example.data.local.HistoryMessageItem
+import com.example.data.local.LaunchEasterEggType
 import com.example.data.local.MacroCategory
 import com.example.data.local.MessageEntity
 import com.example.data.local.MessageRole
@@ -57,9 +58,11 @@ import com.example.voice.formatVoiceDuration
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -77,6 +80,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface ConnectionTestState {
     data object Idle : ConnectionTestState
@@ -121,6 +125,11 @@ data class JustAiEasterEggState(
     val isManual: Boolean = false
 )
 
+data class StayInCharacterEasterEggState(
+    val isManual: Boolean = false,
+    val triggerId: Long = System.nanoTime()
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -141,6 +150,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     )
     val firebaseUid: StateFlow<String?> = _firebaseUid.asStateFlow()
 
+    private val _isGoogleSigningIn = MutableStateFlow(false)
+    val isGoogleSigningIn: StateFlow<Boolean> = _isGoogleSigningIn.asStateFlow()
+
     private val _cloudSyncState = MutableStateFlow<CloudSyncState>(CloudSyncState.Idle)
     val cloudSyncState: StateFlow<CloudSyncState> = _cloudSyncState.asStateFlow()
 
@@ -150,8 +162,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var isRestoringFromCloud: Boolean = false
 
+    @Volatile
+    private var isUploadingToCloud: Boolean = false
+
+    @Volatile
+    private var pendingUploadRequested: Boolean = false
+
+    @Volatile
+    private var lastCloudSyncAtMillis: Long = 0L
+
+    private val dirtyFastSyncConvIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
     private var cloudRestoreJob: Job? = null
     private var cloudSyncDebounceJob: Job? = null
+    private var fastConvSyncJob: Job? = null
 
     private val authStateListener = FirebaseAuth.AuthStateListener { auth ->
         val newUid = auth.currentUser?.uid
@@ -161,12 +185,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (newUid == null) {
             restoredCloudUid = null
+            pendingUploadRequested = false
+            dirtyFastSyncConvIds.clear()
             cloudRestoreJob?.cancel()
             cloudSyncDebounceJob?.cancel()
+            fastConvSyncJob?.cancel()
             _selectedSharedChatId.value = null
             _cloudSyncState.value = CloudSyncState.Idle
             CloudBackupManager.resetSessionTracking()
-        } else if (restoredCloudUid != newUid && cloudRestoreJob?.isActive != true) {
+        } else if (!_isGoogleSigningIn.value && restoredCloudUid != newUid && cloudRestoreJob?.isActive != true) {
+            if (previousUid != null && previousUid != newUid) {
+                dirtyFastSyncConvIds.clear()
+            }
             triggerCloudRestoreSession()
         }
     }
@@ -208,27 +238,39 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _justAiEasterEgg = MutableStateFlow<JustAiEasterEggState?>(null)
     val justAiEasterEgg: StateFlow<JustAiEasterEggState?> = _justAiEasterEgg.asStateFlow()
 
+    private val _stayInCharacterEasterEgg = MutableStateFlow<StayInCharacterEasterEggState?>(null)
+    val stayInCharacterEasterEgg: StateFlow<StayInCharacterEasterEggState?> = _stayInCharacterEasterEgg.asStateFlow()
+
     @Volatile
     private var launchEasterEggEvaluated: Boolean = false
 
     init {
         viewModelScope.launch {
-            repository.ensureDefaultProfiles()
-            repository.ensureDefaultNotebookPage()
-            if (Firebase.auth.currentUser != null) {
-                restoreOrMergeCloudSessionInternal()
-            }
             val initialConfig = repository.apiConfigFlow.first()
+            repository.ensureDefaultProfiles()
             val resolvedMostUsed = repository.resolveMostUsedAi()
             _mostUsedAiInfo.value = resolvedMostUsed
             if (!launchEasterEggEvaluated) {
                 launchEasterEggEvaluated = true
-                if (EasterEggLogic.shouldTriggerJustAiOnLaunch(forceOnLaunch = initialConfig.forceJustAiOnLaunch)) {
-                    _justAiEasterEgg.value = JustAiEasterEggState(
-                        aiName = resolvedMostUsed.displayName,
-                        isManual = false
-                    )
+                when (EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = initialConfig.forceJustAiOnLaunch)) {
+                    LaunchEasterEggType.JUST_AI -> {
+                        _justAiEasterEgg.value = JustAiEasterEggState(
+                            aiName = resolvedMostUsed.displayName,
+                            isManual = false
+                        )
+                    }
+                    LaunchEasterEggType.STAY_IN_CHARACTER -> {
+                        _stayInCharacterEasterEgg.value = StayInCharacterEasterEggState(
+                            isManual = false,
+                            triggerId = System.nanoTime()
+                        )
+                    }
+                    LaunchEasterEggType.NONE -> Unit
                 }
+            }
+            repository.ensureDefaultNotebookPage()
+            if (Firebase.auth.currentUser != null) {
+                triggerCloudRestoreSession()
             }
             val updateResult = repository.checkAppUpdateStatus(
                 versionCode = BuildConfig.VERSION_CODE,
@@ -859,6 +901,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val id = repository.createConversation(profile, isOfflineOnly = isOfflineOnly)
             _selectedConversationId.value = id
             _targetScrollMessageId.value = null
+            pushConversationToCloudSoon(id)
             onCreated(id)
         }
     }
@@ -1106,6 +1149,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _selectedSharedChatId.value = null
             _selectedConversationId.value = id
             _targetScrollMessageId.value = null
+            pushConversationToCloudSoon(id)
             onCreated(id)
         }
     }
@@ -1139,6 +1183,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             repository.updateGroupConversation(conversationId, title, participants)
             _isGroupEditorOpen.value = false
             _editingGroupConversation.value = null
+            pushConversationToCloudSoon(conversationId)
         }
     }
 
@@ -1214,6 +1259,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+                pushConversationToCloudSoon(conversationId)
             }
         }
     }
@@ -1365,6 +1411,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _sendingConversationIds.value = _sendingConversationIds.value - conversationId
                 _sendingTargetPersonaByConvId.value =
                     _sendingTargetPersonaByConvId.value - conversationId
+                pushConversationToCloudSoon(conversationId)
             }
         }
     }
@@ -1453,6 +1500,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 repository.retryLastTurn(conversationId)
             } finally {
                 _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+                pushConversationToCloudSoon(conversationId)
             }
         }
     }
@@ -1529,6 +1577,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repository.editMessage(messageId, conversationId, newContent)
+            pushConversationToCloudSoon(conversationId)
         }
     }
 
@@ -1552,6 +1601,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _ephemeralMessages.value = _ephemeralMessages.value - conversationId
             repository.rewindConversationToMessage(conversationId, messageId)
+            pushConversationToCloudSoon(conversationId)
         }
     }
 
@@ -1568,6 +1618,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repository.deleteSingleMessage(messageId, conversationId)
+            pushConversationToCloudSoon(conversationId)
         }
     }
 
@@ -1578,6 +1629,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repository.clearConversationMessages(conversationId)
+            pushConversationToCloudSoon(conversationId)
         }
     }
 
@@ -1628,13 +1680,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            dirtyFastSyncConvIds.remove(conversationId)
             val existingConv = repository.getConversationOnce(conversationId)
             if (_selectedConversationId.value == conversationId) {
                 _selectedConversationId.value = null
             }
             _ephemeralMessages.value = _ephemeralMessages.value - conversationId
             repository.deleteConversation(conversationId)
-            if (existingConv != null && restoredCloudUid != null) {
+            if (existingConv != null && Firebase.auth.currentUser != null) {
                 CloudBackupManager.deleteConversationFromCloud(getApplication(), existingConv)
             }
         }
@@ -1787,6 +1840,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (existingId == null && startChatIfNew) {
                 val convId = repository.createConversation(saved)
                 _selectedConversationId.value = convId
+                pushConversationToCloudSoon(convId)
                 onChatCreated(convId)
             }
         }
@@ -1960,6 +2014,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissJustAiEasterEgg() {
         _justAiEasterEgg.value = null
+    }
+
+    fun triggerStayInCharacterEasterEggManually() {
+        _stayInCharacterEasterEgg.value = StayInCharacterEasterEggState(
+            isManual = true,
+            triggerId = System.nanoTime()
+        )
+    }
+
+    fun dismissStayInCharacterEasterEgg() {
+        _stayInCharacterEasterEgg.value = null
     }
 
     fun saveUserProfile(
@@ -2296,8 +2361,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         current.independentHistory
                     }
+                    val resolvedConvId = output.resolvedConversationId ?: current.conversationId
                     _activeCallState.value = current.copy(
-                        conversationId = output.resolvedConversationId ?: current.conversationId,
+                        conversationId = resolvedConvId,
                         isConnecting = false,
                         isThinking = false,
                         transcript = current.transcript + entry,
@@ -2306,6 +2372,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         latestAiSpeechId = System.currentTimeMillis(),
                         errorMessage = null
                     )
+                    if (!isIndependent && resolvedConvId != null && resolvedConvId > 0L) {
+                        pushConversationToCloudSoon(resolvedConvId)
+                    }
                 },
                 onFailure = { error ->
                     _activeCallState.value = current.copy(
@@ -2375,8 +2444,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         latest.independentHistory
                     }
+                    val resolvedConvId = output.resolvedConversationId ?: latest.conversationId
                     _activeCallState.value = latest.copy(
-                        conversationId = output.resolvedConversationId ?: latest.conversationId,
+                        conversationId = resolvedConvId,
                         isThinking = false,
                         transcript = latest.transcript + aiEntry,
                         independentHistory = nextIndependent,
@@ -2384,12 +2454,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         latestAiSpeechId = System.currentTimeMillis(),
                         errorMessage = null
                     )
+                    if (!isIndependent && resolvedConvId != null && resolvedConvId > 0L) {
+                        pushConversationToCloudSoon(resolvedConvId)
+                    }
                 },
                 onFailure = { error ->
                     _activeCallState.value = latest.copy(
                         isThinking = false,
                         errorMessage = error.message ?: "No se pudo obtener respuesta en la llamada."
                     )
+                    val convId = latest.conversationId
+                    if (!isIndependent && convId != null && convId > 0L) {
+                        pushConversationToCloudSoon(convId)
+                    }
                 }
             )
         }
@@ -2615,8 +2692,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             dataChangesFlow.collect {
                 val uid = _firebaseUid.value ?: return@collect
-                if (!isRestoringFromCloud && restoredCloudUid == uid) {
-                    scheduleCloudBackup()
+                pendingUploadRequested = true
+                configStore.setPendingCloudSync(true)
+                if (!isRestoringFromCloud) {
+                    if (restoredCloudUid == uid) {
+                        scheduleCloudBackup(delayMs = 800L)
+                    } else if (!_isGoogleSigningIn.value && !NetworkStatusHelper.isOffline(getApplication())) {
+                        triggerCloudRestoreSession()
+                    }
                 }
             }
         }
@@ -2628,97 +2711,433 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     if (restoredCloudUid != uid) {
                         triggerCloudRestoreSession()
                     } else if (!isRestoringFromCloud) {
-                        scheduleCloudBackup(delayMs = 800L)
+                        val hasPending = pendingUploadRequested ||
+                            dirtyFastSyncConvIds.isNotEmpty() ||
+                            configStore.hasPendingCloudSync()
+                        if (hasPending) {
+                            scheduleCloudBackup(delayMs = 300L)
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun triggerCloudRestoreSession(forceRefresh: Boolean = false) {
-        cloudRestoreJob?.cancel()
-        cloudRestoreJob = viewModelScope.launch {
-            restoreOrMergeCloudSessionInternal(forceRefresh = forceRefresh)
+    private suspend fun flushDirtyFastSyncConversations(uid: String): Result<Long> {
+        var lastTs = 0L
+        while (true) {
+            val convIds = dirtyFastSyncConvIds.toList()
+            if (convIds.isEmpty()) break
+            for (cid in convIds) {
+                val activeUid = Firebase.auth.currentUser?.uid
+                if (activeUid != uid) {
+                    return Result.failure(Exception("Sesión cambiada"))
+                }
+                if (NetworkStatusHelper.isOffline(getApplication())) {
+                    return Result.failure(Exception("Sin conexión a internet"))
+                }
+                val res = withTimeoutOrNull(45_000L) {
+                    CloudBackupManager.syncSingleConversationToCloud(
+                        context = getApplication(),
+                        chatDao = database.chatDao(),
+                        conversationId = cid
+                    )
+                } ?: Result.failure(
+                    Exception("Tiempo de espera agotado al subir chat (${CloudBackupManager.activeUploadPhase})")
+                )
+                if (res.isSuccess) {
+                    dirtyFastSyncConvIds.remove(cid)
+                    lastTs = res.getOrDefault(System.currentTimeMillis())
+                } else {
+                    return res
+                }
+            }
+        }
+        return Result.success(if (lastTs > 0L) lastTs else System.currentTimeMillis())
+    }
+
+    private fun pushConversationToCloudSoon(
+        conversationId: Long,
+        alsoScheduleFullBackup: Boolean = true
+    ) {
+        if (conversationId <= 0L) return
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        dirtyFastSyncConvIds.add(conversationId)
+        pendingUploadRequested = true
+
+        viewModelScope.launch {
+            configStore.setPendingCloudSync(true)
+            if (NetworkStatusHelper.isOffline(getApplication())) return@launch
+            if (isRestoringFromCloud || restoredCloudUid != uid) {
+                if (alsoScheduleFullBackup && !isRestoringFromCloud && !_isGoogleSigningIn.value) {
+                    triggerCloudRestoreSession()
+                }
+                return@launch
+            }
+
+            if (fastConvSyncJob?.isActive == true) {
+                fastConvSyncJob?.join()
+            }
+            if (dirtyFastSyncConvIds.isEmpty()) return@launch
+            val latestUid = Firebase.auth.currentUser?.uid ?: return@launch
+            if (latestUid != uid || isRestoringFromCloud || restoredCloudUid != latestUid) return@launch
+
+            fastConvSyncJob = viewModelScope.launch {
+                withContext(NonCancellable) {
+                    _cloudSyncState.value = CloudSyncState.Syncing
+                    val res = flushDirtyFastSyncConversations(latestUid)
+                    if (res.isSuccess) {
+                        val ts = res.getOrDefault(System.currentTimeMillis())
+                        lastCloudSyncAtMillis = System.currentTimeMillis()
+                        _cloudSyncState.value = CloudSyncState.Synced(ts)
+                        if (alsoScheduleFullBackup) {
+                            scheduleCloudBackup(delayMs = 1_500L)
+                        }
+                    } else {
+                        configStore.setPendingCloudSync(true)
+                        _cloudSyncState.value = CloudSyncState.Error(
+                            res.exceptionOrNull()?.localizedMessage ?: "Error al respaldar chat en la nube"
+                        )
+                    }
+                }
+            }
         }
     }
 
-    private suspend fun restoreOrMergeCloudSessionInternal(forceRefresh: Boolean = false) {
-        val user = Firebase.auth.currentUser ?: return
-        val uid = user.uid
-        if (!forceRefresh && restoredCloudUid == uid) return
-        cloudSyncDebounceJob?.cancel()
-        isRestoringFromCloud = true
-        _cloudSyncState.value = CloudSyncState.Syncing
-        try {
-            val lastAccountUid = configStore.getLastAccountUid()
-            val isAccountSwitch = lastAccountUid.isNotBlank() && lastAccountUid != uid
-            val restoreResult = CloudBackupManager.restoreOrMergeFromCloud(
+    private fun triggerCloudRestoreSession(forceRefresh: Boolean = false, silent: Boolean = false) {
+        if (!forceRefresh && cloudRestoreJob?.isActive == true) return
+        if (silent && (cloudRestoreJob?.isActive == true || isRestoringFromCloud || isUploadingToCloud)) return
+        cloudRestoreJob?.cancel()
+        cloudRestoreJob = viewModelScope.launch {
+            restoreOrMergeCloudSessionInternal(forceRefresh = forceRefresh, silent = silent)
+        }
+    }
+
+    private suspend fun restoreCloudDownloadPhase(uid: String): Boolean {
+        val lastAccountUid = configStore.getLastAccountUid()
+        val isAccountSwitch = lastAccountUid.isNotBlank() && lastAccountUid != uid
+        val restoreResult = withTimeoutOrNull(90_000L) {
+            CloudBackupManager.restoreOrMergeFromCloud(
                 context = getApplication(),
                 chatDao = database.chatDao(),
                 configStore = configStore,
                 isAccountSwitch = isAccountSwitch
             )
-            if (restoreResult.isSuccess) {
-                repository.ensureDefaultProfiles()
-                repository.ensureDefaultNotebookPage()
-                if (isAccountSwitch) {
-                    _selectedConversationId.value = null
-                    _selectedSharedChatId.value = null
-                    clearAllEphemeralState()
+        } ?: Result.failure(Exception("Tiempo de espera agotado al sincronizar con la nube"))
+
+        return if (restoreResult.isSuccess) {
+            repository.ensureDefaultProfiles()
+            repository.ensureDefaultNotebookPage()
+            if (isAccountSwitch) {
+                _selectedConversationId.value = null
+                _selectedSharedChatId.value = null
+                dirtyFastSyncConvIds.clear()
+                clearAllEphemeralState()
+            }
+            restoredCloudUid = uid
+            true
+        } else {
+            val errMsg = restoreResult.exceptionOrNull()?.localizedMessage ?: "No se pudo sincronizar"
+            _cloudSyncState.value = CloudSyncState.Error(errMsg)
+            false
+        }
+    }
+
+    private suspend fun restoreOrMergeCloudSessionInternal(
+        forceRefresh: Boolean = false,
+        silent: Boolean = false
+    ) {
+        val user = Firebase.auth.currentUser ?: return
+        val uid = user.uid
+        if (!forceRefresh && restoredCloudUid == uid) return
+        if (NetworkStatusHelper.isOffline(getApplication())) {
+            if (!silent && _cloudSyncState.value is CloudSyncState.Syncing) {
+                _cloudSyncState.value = CloudSyncState.Idle
+            }
+            return
+        }
+        cloudSyncDebounceJob?.cancel()
+        isRestoringFromCloud = true
+        if (!silent) {
+            _cloudSyncState.value = CloudSyncState.Syncing
+        }
+        try {
+            val restoreOk = restoreCloudDownloadPhase(uid)
+            if (restoreOk) {
+                val uploadResult = withContext(NonCancellable) {
+                    if (dirtyFastSyncConvIds.isNotEmpty()) {
+                        flushDirtyFastSyncConversations(uid)
+                    }
+                    pendingUploadRequested = false
+                    withTimeoutOrNull(120_000L) {
+                        CloudBackupManager.syncAllUserDataToCloud(
+                            context = getApplication(),
+                            chatDao = database.chatDao(),
+                            configStore = configStore
+                        )
+                    } ?: Result.failure(
+                        Exception("Tiempo de espera agotado al subir datos (${CloudBackupManager.activeUploadPhase})")
+                    )
                 }
-                restoredCloudUid = uid
-                val uploadResult = CloudBackupManager.syncAllUserDataToCloud(
-                    context = getApplication(),
-                    chatDao = database.chatDao(),
-                    configStore = configStore
-                )
+
+                if (uploadResult.isSuccess) {
+                    lastCloudSyncAtMillis = System.currentTimeMillis()
+                    dirtyFastSyncConvIds.clear()
+                    if (!pendingUploadRequested) {
+                        configStore.setPendingCloudSync(false)
+                    }
+                } else {
+                    configStore.setPendingCloudSync(true)
+                }
                 _cloudSyncState.value = uploadResult.fold(
                     onSuccess = { CloudSyncState.Synced(it) },
-                    onFailure = { CloudSyncState.Synced(restoreResult.getOrDefault(System.currentTimeMillis())) }
+                    onFailure = { err ->
+                        CloudSyncState.Error(err.localizedMessage ?: "Error al respaldar datos en la nube")
+                    }
                 )
-            } else {
-                val errMsg = restoreResult.exceptionOrNull()?.localizedMessage ?: "No se pudo sincronizar"
-                _cloudSyncState.value = CloudSyncState.Error(errMsg)
+            }
+        } catch (e: Exception) {
+            if (e !is CancellationException) {
+                configStore.setPendingCloudSync(true)
+                _cloudSyncState.value = CloudSyncState.Error(e.localizedMessage ?: "Error de sincronización")
             }
         } finally {
             delay(150L)
             isRestoringFromCloud = false
+            if (_cloudSyncState.value is CloudSyncState.Syncing) {
+                _cloudSyncState.value = CloudSyncState.Synced(System.currentTimeMillis())
+            }
+            if ((pendingUploadRequested || dirtyFastSyncConvIds.isNotEmpty()) &&
+                Firebase.auth.currentUser?.uid == uid &&
+                restoredCloudUid == uid
+            ) {
+                scheduleCloudBackup(delayMs = 300L)
+            }
         }
     }
 
     fun scheduleCloudBackup(delayMs: Long = 1_500L) {
         val uid = Firebase.auth.currentUser?.uid ?: return
-        if (isRestoringFromCloud || restoredCloudUid != uid) return
+        pendingUploadRequested = true
+        viewModelScope.launch { configStore.setPendingCloudSync(true) }
+        if (isRestoringFromCloud || isUploadingToCloud) {
+            return
+        }
+        if (restoredCloudUid != uid) {
+            if (!_isGoogleSigningIn.value && !NetworkStatusHelper.isOffline(getApplication())) {
+                triggerCloudRestoreSession()
+            }
+            return
+        }
         cloudSyncDebounceJob?.cancel()
         cloudSyncDebounceJob = viewModelScope.launch {
             delay(delayMs)
             val activeUid = Firebase.auth.currentUser?.uid ?: return@launch
-            if (isRestoringFromCloud || restoredCloudUid != activeUid) return@launch
+            if (isRestoringFromCloud || restoredCloudUid != activeUid) {
+                pendingUploadRequested = true
+                return@launch
+            }
             if (NetworkStatusHelper.isOffline(getApplication())) return@launch
+            isUploadingToCloud = true
             _cloudSyncState.value = CloudSyncState.Syncing
-            val result = CloudBackupManager.syncAllUserDataToCloud(
-                context = getApplication(),
-                chatDao = database.chatDao(),
-                configStore = configStore
-            )
-            _cloudSyncState.value = result.fold(
-                onSuccess = { CloudSyncState.Synced(it) },
-                onFailure = { CloudSyncState.Error(it.localizedMessage ?: "Error al sincronizar") }
-            )
+            try {
+                withContext(NonCancellable) {
+                    do {
+                        if (dirtyFastSyncConvIds.isNotEmpty()) {
+                            flushDirtyFastSyncConversations(activeUid)
+                        }
+                        pendingUploadRequested = false
+                        val result = withTimeoutOrNull(120_000L) {
+                            CloudBackupManager.syncAllUserDataToCloud(
+                                context = getApplication(),
+                                chatDao = database.chatDao(),
+                                configStore = configStore
+                            )
+                        } ?: Result.failure(
+                            Exception("Tiempo de espera agotado al respaldar datos (${CloudBackupManager.activeUploadPhase})")
+                        )
+
+                        if (result.isSuccess) {
+                            lastCloudSyncAtMillis = System.currentTimeMillis()
+                            dirtyFastSyncConvIds.clear()
+                            if (!pendingUploadRequested) {
+                                configStore.setPendingCloudSync(false)
+                            }
+                            _cloudSyncState.value = CloudSyncState.Synced(
+                                result.getOrDefault(lastCloudSyncAtMillis)
+                            )
+                        } else {
+                            configStore.setPendingCloudSync(true)
+                            _cloudSyncState.value = CloudSyncState.Error(
+                                result.exceptionOrNull()?.localizedMessage ?: "Error al sincronizar"
+                            )
+                            break
+                        }
+                    } while (pendingUploadRequested && Firebase.auth.currentUser?.uid == activeUid)
+                }
+            } catch (e: Exception) {
+                if (e !is CancellationException) {
+                    configStore.setPendingCloudSync(true)
+                    _cloudSyncState.value = CloudSyncState.Error(e.localizedMessage ?: "Error de sincronización")
+                }
+            } finally {
+                isUploadingToCloud = false
+                if (_cloudSyncState.value is CloudSyncState.Syncing) {
+                    _cloudSyncState.value = CloudSyncState.Synced(System.currentTimeMillis())
+                }
+            }
+        }
+    }
+
+    fun flushCloudBackupOnBackground() {
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        if (NetworkStatusHelper.isOffline(getApplication())) return
+        val hasFastConvs = dirtyFastSyncConvIds.isNotEmpty()
+        val hasPendingDebounce = cloudSyncDebounceJob?.isActive == true
+        cloudSyncDebounceJob?.cancel()
+
+        viewModelScope.launch {
+            withContext(NonCancellable) {
+                val hasDurablePending = configStore.hasPendingCloudSync()
+                val hasAnythingToFlush = hasFastConvs ||
+                    hasPendingDebounce ||
+                    pendingUploadRequested ||
+                    hasDurablePending ||
+                    restoredCloudUid != uid
+                if (!hasAnythingToFlush &&
+                    System.currentTimeMillis() - lastCloudSyncAtMillis < 10_000L
+                ) {
+                    return@withContext
+                }
+                if (isRestoringFromCloud || isUploadingToCloud) {
+                    pendingUploadRequested = true
+                    configStore.setPendingCloudSync(true)
+                    if (dirtyFastSyncConvIds.isNotEmpty()) {
+                        flushDirtyFastSyncConversations(uid)
+                    }
+                    return@withContext
+                }
+
+                isUploadingToCloud = true
+                try {
+                    if (dirtyFastSyncConvIds.isNotEmpty()) {
+                        val fastRes = flushDirtyFastSyncConversations(uid)
+                        if (fastRes.isFailure) {
+                            configStore.setPendingCloudSync(true)
+                            _cloudSyncState.value = CloudSyncState.Error(
+                                fastRes.exceptionOrNull()?.localizedMessage ?: "Error al respaldar chat"
+                            )
+                        }
+                    }
+                    if (restoredCloudUid != uid) {
+                        if (hasPendingDebounce || pendingUploadRequested || hasDurablePending || dirtyFastSyncConvIds.isNotEmpty()) {
+                            configStore.setPendingCloudSync(true)
+                        }
+                        return@withContext
+                    }
+                    do {
+                        pendingUploadRequested = false
+                        val result = withTimeoutOrNull(90_000L) {
+                            CloudBackupManager.syncAllUserDataToCloud(
+                                context = getApplication(),
+                                chatDao = database.chatDao(),
+                                configStore = configStore
+                            )
+                        } ?: Result.failure(
+                            Exception("Tiempo de espera agotado al respaldar en segundo plano (${CloudBackupManager.activeUploadPhase})")
+                        )
+                        if (result.isSuccess) {
+                            lastCloudSyncAtMillis = System.currentTimeMillis()
+                            dirtyFastSyncConvIds.clear()
+                            if (!pendingUploadRequested) {
+                                configStore.setPendingCloudSync(false)
+                            }
+                            _cloudSyncState.value = CloudSyncState.Synced(
+                                result.getOrDefault(lastCloudSyncAtMillis)
+                            )
+                        } else {
+                            configStore.setPendingCloudSync(true)
+                            _cloudSyncState.value = CloudSyncState.Error(
+                                result.exceptionOrNull()?.localizedMessage ?: "Error al respaldar en segundo plano"
+                            )
+                            break
+                        }
+                    } while (pendingUploadRequested && Firebase.auth.currentUser?.uid == uid)
+                } catch (e: Exception) {
+                    if (e !is CancellationException) {
+                        configStore.setPendingCloudSync(true)
+                        _cloudSyncState.value = CloudSyncState.Error(
+                            e.localizedMessage ?: "Error al respaldar en segundo plano"
+                        )
+                    }
+                } finally {
+                    isUploadingToCloud = false
+                }
+            }
         }
     }
 
     suspend fun signInWithGoogle(context: Context): Result<Boolean> {
-        val authResult = AuthManager.signInWithGoogle(context)
-        return if (authResult.isSuccess) {
-            val uid = Firebase.auth.currentUser?.uid
-            _firebaseUid.value = uid
-            if (!uid.isNullOrBlank()) {
-                restoreOrMergeCloudSessionInternal(forceRefresh = true)
+        _isGoogleSigningIn.value = true
+        return try {
+            val authResult = AuthManager.signInWithGoogle(context)
+            if (authResult.isSuccess) {
+                val uid = Firebase.auth.currentUser?.uid
+                _firebaseUid.value = uid
+                if (!uid.isNullOrBlank() && !NetworkStatusHelper.isOffline(getApplication())) {
+                    val restoreDeferred = viewModelScope.async {
+                        cloudRestoreJob?.cancel()
+                        cloudSyncDebounceJob?.cancel()
+                        fastConvSyncJob?.cancel()
+                        isRestoringFromCloud = true
+                        _cloudSyncState.value = CloudSyncState.Syncing
+                        try {
+                            val restoreOk = restoreCloudDownloadPhase(uid)
+                            if (restoreOk) {
+                                val uploadRes = withContext(NonCancellable) {
+                                    if (dirtyFastSyncConvIds.isNotEmpty()) {
+                                        flushDirtyFastSyncConversations(uid)
+                                    }
+                                    pendingUploadRequested = false
+                                    withTimeoutOrNull(120_000L) {
+                                        CloudBackupManager.syncAllUserDataToCloud(
+                                            context = getApplication(),
+                                            chatDao = database.chatDao(),
+                                            configStore = configStore
+                                        )
+                                    } ?: Result.failure(
+                                        Exception("Tiempo de espera agotado al respaldar tras iniciar sesión (${CloudBackupManager.activeUploadPhase})")
+                                    )
+                                }
+                                if (uploadRes.isSuccess) {
+                                    lastCloudSyncAtMillis = System.currentTimeMillis()
+                                    dirtyFastSyncConvIds.clear()
+                                    if (!pendingUploadRequested) {
+                                        configStore.setPendingCloudSync(false)
+                                    }
+                                    _cloudSyncState.value = CloudSyncState.Synced(
+                                        uploadRes.getOrDefault(lastCloudSyncAtMillis)
+                                    )
+                                } else {
+                                    configStore.setPendingCloudSync(true)
+                                    _cloudSyncState.value = CloudSyncState.Error(
+                                        uploadRes.exceptionOrNull()?.localizedMessage ?: "Error al respaldar datos"
+                                    )
+                                }
+                            }
+                            restoreOk
+                        } finally {
+                            isRestoringFromCloud = false
+                        }
+                    }
+                    restoreDeferred.await()
+                }
+                Result.success(true)
+            } else {
+                Result.failure(authResult.exceptionOrNull() ?: Exception("No se pudo iniciar sesión con Google"))
             }
-            Result.success(true)
-        } else {
-            Result.failure(authResult.exceptionOrNull() ?: Exception("No se pudo iniciar sesión con Google"))
+        } finally {
+            _isGoogleSigningIn.value = false
         }
     }
 
@@ -2726,16 +3145,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             cloudSyncDebounceJob?.cancel()
             cloudRestoreJob?.cancel()
-            if (Firebase.auth.currentUser != null && !NetworkStatusHelper.isOffline(getApplication())) {
+            fastConvSyncJob?.cancel()
+            val uid = Firebase.auth.currentUser?.uid
+            if (uid != null && !NetworkStatusHelper.isOffline(getApplication())) {
                 withContext(NonCancellable) {
-                    CloudBackupManager.syncAllUserDataToCloud(
-                        context = getApplication(),
-                        chatDao = database.chatDao(),
-                        configStore = configStore
-                    )
+                    if (dirtyFastSyncConvIds.isNotEmpty()) {
+                        flushDirtyFastSyncConversations(uid)
+                    }
+                    withTimeoutOrNull(15_000L) {
+                        CloudBackupManager.syncAllUserDataToCloud(
+                            context = getApplication(),
+                            chatDao = database.chatDao(),
+                            configStore = configStore
+                        )
+                    }
                 }
             }
+            dirtyFastSyncConvIds.clear()
+            pendingUploadRequested = false
+            configStore.setPendingCloudSync(false)
             restoredCloudUid = null
+            lastCloudSyncAtMillis = 0L
             CloudBackupManager.resetSessionTracking()
             AuthManager.signOut()
             _firebaseUid.value = null
@@ -2746,23 +3176,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun syncCloudNow() {
-        val user = Firebase.auth.currentUser ?: return
-        viewModelScope.launch {
-            if (restoredCloudUid != user.uid) {
-                restoreOrMergeCloudSessionInternal(forceRefresh = true)
-                return@launch
-            }
-            _cloudSyncState.value = CloudSyncState.Syncing
-            val result = CloudBackupManager.syncAllUserDataToCloud(
-                context = getApplication(),
-                chatDao = database.chatDao(),
-                configStore = configStore
-            )
-            _cloudSyncState.value = result.fold(
-                onSuccess = { CloudSyncState.Synced(it) },
-                onFailure = { CloudSyncState.Error(it.localizedMessage ?: "Error al sincronizar") }
-            )
-        }
+        Firebase.auth.currentUser ?: return
+        triggerCloudRestoreSession(forceRefresh = true)
     }
 
     fun onUserSessionActive() {
@@ -2772,22 +3187,25 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val currentUser = Firebase.auth.currentUser
             if (currentUser != null) {
                 _firebaseUid.value = currentUser.uid
+                val hasDurablePending = configStore.hasPendingCloudSync()
+                val hasPending = pendingUploadRequested ||
+                    dirtyFastSyncConvIds.isNotEmpty() ||
+                    hasDurablePending
+                if (hasPending) {
+                    pendingUploadRequested = true
+                }
                 if (restoredCloudUid != currentUser.uid) {
-                    if (cloudRestoreJob?.isActive != true) {
-                        restoreOrMergeCloudSessionInternal()
+                    triggerCloudRestoreSession()
+                } else if (_sendingConversationIds.value.isEmpty() &&
+                    !isRestoringFromCloud &&
+                    !isUploadingToCloud &&
+                    !NetworkStatusHelper.isOffline(getApplication())
+                ) {
+                    if (hasPending) {
+                        scheduleCloudBackup(delayMs = 200L)
+                    } else if (now - lastCloudSyncAtMillis >= 5_000L) {
+                        triggerCloudRestoreSession(forceRefresh = true, silent = true)
                     }
-                } else {
-                    FirestoreSyncManager.syncUserData(
-                        context = getApplication(),
-                        profileName = updatedConfig.userName.ifBlank { currentUser.displayName ?: "Usuario" },
-                        username = updatedConfig.userUsername,
-                        avatarPath = updatedConfig.userAvatarPath
-                            ?: if (!updatedConfig.hasUserProfile) currentUser.photoUrl?.toString() else null,
-                        bannerPath = updatedConfig.userFullBodyPhotoPath,
-                        aboutForAi = updatedConfig.userAboutForAi,
-                        isDeveloper = updatedConfig.isDeveloperMode,
-                        unlockedAchievements = updatedConfig.unlockedAchievements
-                    )
                 }
             }
             ChatReminderManager.syncReminder(
@@ -3027,6 +3445,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 ?: repository.createVisualNovelConversation(profile, isOfflineOnly = isOfflineOnly)
             _selectedConversationId.value = convId
             _targetScrollMessageId.value = null
+            if (existing == null) {
+                pushConversationToCloudSoon(convId)
+            }
             onCreated(convId)
             val msgs = repository.getMessagesOnce(convId)
             if (msgs.none { it.role == MessageRole.ASSISTANT } && apiConfig.value.isAiReady) {
@@ -3059,6 +3480,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 repository.generateVisualNovelOpening(conversationId)
             } finally {
                 _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+                pushConversationToCloudSoon(conversationId)
             }
         }
     }
@@ -3140,6 +3562,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 repository.selectVisualNovelChoice(conversationId, choiceText)
             } finally {
                 _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+                pushConversationToCloudSoon(conversationId)
             }
         }
     }
@@ -3302,6 +3725,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 repository.retryVisualNovelTurn(conversationId)
             } finally {
                 _sendingConversationIds.value = _sendingConversationIds.value - conversationId
+                pushConversationToCloudSoon(conversationId)
             }
         }
     }
@@ -3319,6 +3743,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repository.clearConversationMessages(conversationId)
+            pushConversationToCloudSoon(conversationId)
             if (apiConfig.value.isAiReady) {
                 launchVisualNovelOpening(conversationId)
             }
@@ -3450,6 +3875,90 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _activeVirtualHomeCompanion.value = updated
             }
             _pendingBabyArrivalCompanion.value = null
+        }
+    }
+
+    private val _aiTransferFeedback = MutableStateFlow<String?>(null)
+    val aiTransferFeedback: StateFlow<String?> = _aiTransferFeedback.asStateFlow()
+
+    fun clearAiTransferFeedback() {
+        _aiTransferFeedback.value = null
+    }
+
+    fun exportAiCharacter(
+        personaId: String,
+        onResult: (com.example.data.local.AiExportResult?, String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = com.example.data.local.AiCharacterTransferManager.exportAiToDownloads(
+                context = getApplication(),
+                chatDao = database.chatDao(),
+                personaId = personaId
+            )
+            res.fold(
+                onSuccess = { exportData ->
+                    _aiTransferFeedback.value = "¡Personaje exportado con éxito a ${exportData.displayLocation}!"
+                    onResult(exportData, null)
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "No se pudo exportar el personaje"
+                    _aiTransferFeedback.value = "Error al exportar: $msg"
+                    onResult(null, msg)
+                }
+            )
+        }
+    }
+
+    fun exportAiCharacterToUri(
+        personaId: String,
+        targetUri: Uri,
+        displayFileName: String?,
+        onResult: (com.example.data.local.AiExportResult?, String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = com.example.data.local.AiCharacterTransferManager.exportAiToUri(
+                context = getApplication(),
+                chatDao = database.chatDao(),
+                personaId = personaId,
+                targetUri = targetUri,
+                displayFileName = displayFileName
+            )
+            res.fold(
+                onSuccess = { exportData ->
+                    _aiTransferFeedback.value = "¡Personaje exportado con éxito!"
+                    onResult(exportData, null)
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "No se pudo exportar el personaje"
+                    _aiTransferFeedback.value = "Error al exportar: $msg"
+                    onResult(null, msg)
+                }
+            )
+        }
+    }
+
+    fun importAiCharacter(
+        sourceUri: Uri,
+        onResult: (com.example.data.local.AiImportResult?, String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = com.example.data.local.AiCharacterTransferManager.importAiBundleFromUri(
+                context = getApplication(),
+                database = database,
+                configStore = configStore,
+                sourceUri = sourceUri
+            )
+            res.fold(
+                onSuccess = { importData ->
+                    _aiTransferFeedback.value = "¡Personaje '${importData.profile.displayName()}' importado con éxito! (${importData.conversationCount} chats, ${importData.messageCount} mensajes)"
+                    onResult(importData, null)
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "No se pudo importar el archivo"
+                    _aiTransferFeedback.value = "Error al importar: $msg"
+                    onResult(null, msg)
+                }
+            )
         }
     }
 
