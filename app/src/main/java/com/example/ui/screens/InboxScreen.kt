@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,11 +38,13 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -77,6 +80,7 @@ import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.ConversationEntity
+import com.example.data.local.RelationshipStatsLogic
 import com.example.data.local.SharedChatRoom
 import com.example.data.local.UserProfileModel
 import com.example.data.preferences.ApiConfig
@@ -119,6 +123,7 @@ fun InboxScreen(
     onNewChatClick: (AiProfileEntity) -> Unit,
     onCreateGroupClick: () -> Unit,
     onOpenNovelsClick: () -> Unit = {},
+    onOpenMinigamesClick: () -> Unit = {},
     onCustomizeProfileClick: (AiProfileEntity?) -> Unit,
     onDeleteConversation: (Long) -> Unit,
     onDeleteSharedChat: (String) -> Unit = {},
@@ -134,11 +139,20 @@ fun InboxScreen(
 ) {
     val extended = NexoThemeTokens.colors
     var conversationToDelete by remember { mutableStateOf<ConversationEntity?>(null) }
+    var obsessiveBlockChatProfileName by remember { mutableStateOf<String?>(null) }
     var sharedChatToDelete by remember { mutableStateOf<SharedChatRoom?>(null) }
     var showNicknamesDialog by remember { mutableStateOf(false) }
     val profilesById = remember(aiProfiles) { aiProfiles.associateBy { it.id } }
     val mutualFriendsById = remember(mutualFriends) { mutualFriends.associateBy { it.userId } }
     val defaultProfile = aiProfiles.firstOrNull() ?: DefaultAiProfiles.defaults.first()
+    val obsessivePrimaryProfile = remember(aiProfiles, apiConfig.justCharacterEventEnabled) {
+        aiProfiles.firstOrNull {
+            RelationshipStatsLogic.isObsessiveLoveActive(
+                profile = it,
+                justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
+            )
+        }
+    }
 
     Column(
         modifier = modifier
@@ -446,6 +460,44 @@ fun InboxScreen(
                 }
             }
 
+            item(key = "minigames_tile") {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenMinigamesClick)
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("inbox_minigames_tile")
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f))
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f),
+                                shape = CircleShape
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SportsEsports,
+                            contentDescription = stringResource(R.string.minigames_tile),
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.minigames_tile),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1
+                    )
+                }
+            }
+
             items(mutualFriends, key = { "friend_${it.userId}" }) { friend ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -502,7 +554,11 @@ fun InboxScreen(
                     PersonaAvatar(
                         profile = profile,
                         size = 54.dp,
-                        showOnlineDot = true
+                        showOnlineDot = true,
+                        isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+                            profile = profile,
+                            justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
+                        )
                     )
                     Text(
                         text = profile.displayName(),
@@ -778,6 +834,7 @@ fun InboxScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 if (showDiariesEntry) {
+                    val isObsessiveDiaries = obsessivePrimaryProfile != null
                     item(key = "pinned_diaries_chat") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -787,15 +844,20 @@ fun InboxScreen(
                                 .padding(horizontal = 10.dp, vertical = 2.dp)
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(
-                                    if (isDiariesSelected) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
+                                    when {
+                                        isDiariesSelected && isObsessiveDiaries -> extended.obsessiveContainer
+                                        isDiariesSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                        isObsessiveDiaries -> extended.obsessiveContainer.copy(alpha = 0.65f)
+                                        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
                                     }
                                 )
                                 .border(
-                                    width = 1.dp,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                    width = if (isObsessiveDiaries) 1.2.dp else 1.dp,
+                                    color = if (isObsessiveDiaries) {
+                                        extended.obsessiveAccent.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                    },
                                     shape = RoundedCornerShape(16.dp)
                                 )
                                 .clickable(onClick = onOpenDiaries)
@@ -807,12 +869,18 @@ fun InboxScreen(
                                 modifier = Modifier
                                     .size(54.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .background(
+                                        if (isObsessiveDiaries) {
+                                            extended.obsessiveAccent.copy(alpha = 0.16f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        }
+                                    )
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.MenuBook,
                                     contentDescription = diariesTitle,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = if (isObsessiveDiaries) extended.obsessiveAccent else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(26.dp)
                                 )
                             }
@@ -845,11 +913,38 @@ fun InboxScreen(
                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                         )
                                     }
+                                    if (obsessivePrimaryProfile != null) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = extended.obsessiveContainer,
+                                            border = BorderStroke(0.8.dp, extended.obsessiveAccent.copy(alpha = 0.6f)),
+                                            modifier = Modifier.testTag("inbox_diaries_obsessive_badge")
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.inbox_diaries_obsessive_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = extended.obsessiveOnContainer,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
                                 }
                                 Text(
-                                    text = diariesPreviewText,
+                                    text = if (obsessivePrimaryProfile != null) {
+                                        stringResource(
+                                            R.string.inbox_diaries_obsessive_subtitle,
+                                            obsessivePrimaryProfile.displayName()
+                                        )
+                                    } else {
+                                        diariesPreviewText
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (obsessivePrimaryProfile != null) {
+                                        extended.obsessiveAccent
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -870,7 +965,11 @@ fun InboxScreen(
                             PersonaAvatar(
                                 profile = defaultProfile,
                                 size = 60.dp,
-                                showOnlineDot = true
+                                showOnlineDot = true,
+                                isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+                                    profile = defaultProfile,
+                                    justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
+                                )
                             )
                             Text(
                                 text = stringResource(R.string.empty_inbox_title),
@@ -1143,6 +1242,12 @@ fun InboxScreen(
                             val conversation = rowItem.conversation
                             val isSelected = selectedConversationId == conversation.id
                             val profile = profilesById[conversation.personaId]
+                            val isObsessiveRow = !conversation.isGroup &&
+                                !conversation.isVisualNovel &&
+                                RelationshipStatsLogic.isObsessiveLoveActive(
+                                    profile = profile,
+                                    justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
+                                )
                             val groupParticipants = remember(conversation.participantIds, profilesById) {
                                 if (conversation.isGroup) {
                                     conversation.parsedParticipantIds().mapNotNull { profilesById[it] }
@@ -1158,15 +1263,33 @@ fun InboxScreen(
                                     .padding(horizontal = 10.dp, vertical = 2.dp)
                                     .clip(RoundedCornerShape(16.dp))
                                     .background(
-                                        if (isSelected) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                        when {
+                                            isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                            isObsessiveRow -> extended.obsessiveContainer.copy(alpha = 0.4f)
+                                            else -> MaterialTheme.colorScheme.background
+                                        }
+                                    )
+                                    .then(
+                                        if (isObsessiveRow && !isSelected) {
+                                            Modifier.border(
+                                                width = 1.dp,
+                                                color = extended.obsessiveAccent.copy(alpha = 0.42f),
+                                                shape = RoundedCornerShape(16.dp)
+                                            )
                                         } else {
-                                            MaterialTheme.colorScheme.background
+                                            Modifier
                                         }
                                     )
                                     .combinedClickable(
                                         onClick = { onConversationClick(conversation.id) },
-                                        onLongClick = { conversationToDelete = conversation }
+                                        onLongClick = {
+                                            if (isObsessiveRow) {
+                                                obsessiveBlockChatProfileName = profile?.displayName()
+                                                    ?: conversation.personaName.ifBlank { conversation.title }
+                                            } else {
+                                                conversationToDelete = conversation
+                                            }
+                                        }
                                     )
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .testTag("conversation_item_${conversation.id}")
@@ -1181,8 +1304,17 @@ fun InboxScreen(
                                         profile = profile,
                                         fallbackPersonaId = conversation.personaId,
                                         size = 54.dp,
-                                        showOnlineDot = true
+                                        showOnlineDot = true,
+                                        isObsessive = isObsessiveRow
                                     )
+                                }
+
+                                val resolvedRowTitle = if (!conversation.isGroup && !conversation.isVisualNovel) {
+                                    profile?.displayName()?.takeIf { it.isNotBlank() }
+                                        ?: conversation.personaName.takeIf { it.isNotBlank() }
+                                        ?: conversation.title
+                                } else {
+                                    conversation.title
                                 }
 
                                 Column(
@@ -1200,7 +1332,7 @@ fun InboxScreen(
                                             modifier = Modifier.weight(1f)
                                         ) {
                                             Text(
-                                                text = conversation.title,
+                                                text = resolvedRowTitle,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = MaterialTheme.colorScheme.onBackground,
                                                 maxLines = 1,
@@ -1209,7 +1341,7 @@ fun InboxScreen(
                                             )
                                             if (!conversation.isGroup && profile != null &&
                                                 profile.nickname.isNotBlank() &&
-                                                conversation.title != profile.displayName()
+                                                resolvedRowTitle != profile.displayName()
                                             ) {
                                                 Surface(
                                                     shape = CircleShape,
@@ -1291,6 +1423,28 @@ fun InboxScreen(
                                                     )
                                                 }
                                             }
+                                            if (isObsessiveRow) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = extended.obsessiveContainer,
+                                                    border = BorderStroke(
+                                                        0.8.dp,
+                                                        extended.obsessiveAccent.copy(alpha = 0.55f)
+                                                    ),
+                                                    modifier = Modifier.testTag("inbox_obsessive_badge_${conversation.id}")
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.inbox_obsessive_badge),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = extended.obsessiveOnContainer,
+                                                        modifier = Modifier.padding(
+                                                            horizontal = 7.dp,
+                                                            vertical = 2.dp
+                                                        )
+                                                    )
+                                                }
+                                            }
                                         }
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
@@ -1326,7 +1480,14 @@ fun InboxScreen(
                                 }
 
                                 IconButton(
-                                    onClick = { conversationToDelete = conversation },
+                                    onClick = {
+                                        if (isObsessiveRow) {
+                                            obsessiveBlockChatProfileName = profile?.displayName()
+                                                ?: conversation.personaName.ifBlank { conversation.title }
+                                        } else {
+                                            conversationToDelete = conversation
+                                        }
+                                    },
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("delete_conversation_${conversation.id}")
@@ -1344,6 +1505,40 @@ fun InboxScreen(
                 }
             }
         }
+    }
+
+    obsessiveBlockChatProfileName?.let { aiName ->
+        AlertDialog(
+            onDismissRequest = { obsessiveBlockChatProfileName = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = null,
+                    tint = extended.obsessiveAccent
+                )
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.obsessive_block_delete_chat_title, aiName),
+                    color = extended.obsessiveOnContainer
+                )
+            },
+            text = {
+                Text(stringResource(R.string.obsessive_block_delete_chat_body, aiName))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { obsessiveBlockChatProfileName = null },
+                    modifier = Modifier.testTag("dismiss_obsessive_delete_chat_block_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.obsessive_block_cta),
+                        color = extended.obsessiveAccent,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        )
     }
 
     conversationToDelete?.let { target ->

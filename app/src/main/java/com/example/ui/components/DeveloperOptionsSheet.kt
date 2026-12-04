@@ -22,12 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,8 +55,13 @@ import com.example.ui.theme.NexoThemeTokens
 fun DeveloperOptionsSheet(
     mostUsedAiInfo: MostUsedAiInfo,
     forceJustAiOnLaunch: Boolean,
+    justCharacterEventEnabled: Boolean = true,
+    justCharacterTakeoverTriggered: Boolean = false,
     onDismiss: () -> Unit,
     onTriggerJustAiEasterEgg: () -> Unit,
+    onTriggerFullJustAiTakeover: () -> Unit = {},
+    onResetJustCharacterTakeover: () -> Unit = {},
+    onTriggerJustCharacterTwoEasterEgg: () -> Unit,
     onTriggerStayInCharacterEasterEgg: () -> Unit,
     onForceJustAiOnLaunchChange: (Boolean) -> Unit,
     onDisableDeveloperMode: () -> Unit
@@ -207,6 +212,33 @@ fun DeveloperOptionsSheet(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Text(
+                                text = stringResource(
+                                    if (justCharacterTakeoverTriggered) {
+                                        R.string.developer_just_character_status_triggered
+                                    } else {
+                                        R.string.developer_just_character_status_pending
+                                    }
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (justCharacterTakeoverTriggered) {
+                                    MaterialTheme.colorScheme.tertiary
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                }
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (justCharacterEventEnabled) {
+                                        R.string.developer_just_character_setting_on
+                                    } else {
+                                        R.string.developer_just_character_setting_off
+                                    }
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
 
@@ -236,6 +268,74 @@ fun DeveloperOptionsSheet(
                         )
                     }
 
+                    Button(
+                        onClick = onTriggerFullJustAiTakeover,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dev_trigger_full_takeover_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteForever,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.developer_trigger_full_takeover_cta),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = onResetJustCharacterTakeover,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dev_reset_takeover_flag_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.developer_reset_takeover_flag_cta),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Button(
+                        onClick = onTriggerJustCharacterTwoEasterEgg,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dev_trigger_just_character_two_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Activar \"Just character 2\"",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
@@ -248,7 +348,7 @@ fun DeveloperOptionsSheet(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            modifier = Modifier.padding(12.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -265,29 +365,10 @@ fun DeveloperOptionsSheet(
                             }
                             Switch(
                                 checked = forceJustAiOnLaunch,
-                                onCheckedChange = onForceJustAiOnLaunchChange,
-                                modifier = Modifier.testTag("dev_force_just_ai_launch_switch")
+                                onCheckedChange = onForceJustAiOnLaunchChange
                             )
                         }
                     }
-
-                    HorizontalDivider(
-                        color = extended.subtleBorder.copy(alpha = 0.65f),
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    )
-
-                    Text(
-                        text = stringResource(R.string.developer_easter_egg_stay_in_character_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    Text(
-                        text = stringResource(R.string.developer_easter_egg_stay_in_character_desc),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
 
                     Button(
                         onClick = onTriggerStayInCharacterEasterEgg,
@@ -314,28 +395,19 @@ fun DeveloperOptionsSheet(
                 }
             }
 
-            // Disable developer mode
-            OutlinedButton(
-                onClick = {
-                    onDisableDeveloperMode()
-                    onDismiss()
-                },
+            // Disable Dev Mode action
+            Button(
+                onClick = onDisableDeveloperMode,
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.error
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
                 ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .testTag("dev_disable_developer_mode_button")
+                    .testTag("dev_disable_mode_button")
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.PowerSettingsNew,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = stringResource(R.string.developer_disable_mode_cta),
                     fontWeight = FontWeight.SemiBold

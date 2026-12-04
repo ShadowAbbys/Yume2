@@ -31,7 +31,8 @@ data class GeminiSystemInstruction(
 
 @JsonClass(generateAdapter = true)
 data class GeminiGenerationConfig(
-    val responseModalities: List<String>? = null
+    val responseModalities: List<String>? = null,
+    val maxOutputTokens: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -83,7 +84,8 @@ data class OpenAiOutgoingMessage(
 data class OpenAiOutgoingRequest(
     val model: String,
     val messages: List<OpenAiOutgoingMessage>,
-    val temperature: Double = 0.7
+    val temperature: Double = 0.7,
+    val max_tokens: Int? = null
 )
 
 class OpenAiOutgoingMessageAdapter {

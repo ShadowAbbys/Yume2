@@ -67,6 +67,8 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -157,8 +159,12 @@ fun ApiKeySettingsSheet(
     mostUsedAiInfo: MostUsedAiInfo = MostUsedAiInfo("nexo", "Yume", 0),
     onRefreshMostUsedAi: () -> Unit = {},
     onTriggerJustAiEasterEgg: () -> Unit = {},
+    onTriggerFullJustAiTakeover: () -> Unit = {},
+    onResetJustCharacterTakeover: () -> Unit = {},
+    onTriggerJustCharacterTwoEasterEgg: () -> Unit = {},
     onTriggerStayInCharacterEasterEgg: () -> Unit = {},
     onForceJustAiOnLaunchChange: (Boolean) -> Unit = {},
+    onJustCharacterEventEnabledChange: (Boolean) -> Unit = {},
     onDisableDeveloperMode: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1477,6 +1483,75 @@ fun ApiKeySettingsSheet(
                 }
             }
 
+            // 5b-bis. Just Character (500%) Checkable Setting Card
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (currentConfig.justCharacterEventEnabled) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    } else {
+                        extended.subtleBorder.copy(alpha = 0.8f)
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable {
+                        onJustCharacterEventEnabledChange(!currentConfig.justCharacterEventEnabled)
+                    }
+                    .testTag("settings_just_character_event_card")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.settings_just_character_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.settings_just_character_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Checkbox(
+                        checked = currentConfig.justCharacterEventEnabled,
+                        onCheckedChange = onJustCharacterEventEnabledChange,
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = MaterialTheme.colorScheme.primary,
+                            checkmarkColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_just_character_event_checkbox")
+                    )
+                }
+            }
+
             // 5c. Developer Options Card (visible only after developer access in Profile)
             if (currentConfig.isDeveloperMode) {
                 Surface(
@@ -2001,8 +2076,13 @@ fun ApiKeySettingsSheet(
         DeveloperOptionsSheet(
             mostUsedAiInfo = mostUsedAiInfo,
             forceJustAiOnLaunch = currentConfig.forceJustAiOnLaunch,
+            justCharacterEventEnabled = currentConfig.justCharacterEventEnabled,
+            justCharacterTakeoverTriggered = currentConfig.justCharacterTakeoverTriggered,
             onDismiss = { showDeveloperOptionsSheet = false },
             onTriggerJustAiEasterEgg = onTriggerJustAiEasterEgg,
+            onTriggerFullJustAiTakeover = onTriggerFullJustAiTakeover,
+            onResetJustCharacterTakeover = onResetJustCharacterTakeover,
+            onTriggerJustCharacterTwoEasterEgg = onTriggerJustCharacterTwoEasterEgg,
             onTriggerStayInCharacterEasterEgg = onTriggerStayInCharacterEasterEgg,
             onForceJustAiOnLaunchChange = onForceJustAiOnLaunchChange,
             onDisableDeveloperMode = {

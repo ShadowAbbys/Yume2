@@ -19,6 +19,7 @@ import com.example.data.local.MessageEntity
 import com.example.data.local.MessageRole
 import com.example.data.local.NotebookCoverStyle
 import com.example.data.local.NotebookPaperStyle
+import com.example.data.local.ObsessiveContext
 import com.example.data.local.RelationshipStage
 import com.example.data.local.RelationshipStatsLogic
 import com.example.data.local.RelationshipStatsSnapshot
@@ -46,6 +47,7 @@ import com.example.macro.MacroNotificationHelper
 import com.example.voice.VoiceBank
 import com.example.voice.formatVoiceDuration
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -210,7 +212,21 @@ object DefaultAiProfiles {
             } else {
                 append(" Esta llamada está integrada en tiempo real con tu chat: mantén la continuidad natural de la conversación escrita mientras hablas.")
             }
-            append(RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys))
+            append(
+                RelationshipStatsLogic.buildStatsSystemDirective(
+                    profile = profile,
+                    deliveredMilestoneKeys = config.deliveredMilestonePromptKeys,
+                    justCharacterEventEnabled = config.justCharacterEventEnabled
+                )
+            )
+            append(
+                RelationshipStatsLogic.buildObsessiveContextDirective(
+                    profile = profile,
+                    userName = config.userName,
+                    context = ObsessiveContext.CALL,
+                    justCharacterEventEnabled = config.justCharacterEventEnabled
+                )
+            )
         }
     }
 }
@@ -218,6 +234,12 @@ object DefaultAiProfiles {
 data class CallTurnOutput(
     val aiReply: String,
     val resolvedConversationId: Long?
+)
+
+data class JustAiTakeoverData(
+    val profile: AiProfileEntity,
+    val otherAiNames: List<String>,
+    val isManual: Boolean = false
 )
 
 class ChatRepository(
@@ -237,6 +259,7 @@ class ChatRepository(
     val allVirtualHomeCompanionsFlow: Flow<List<VirtualHomeCompanionEntity>> =
         chatDao.observeAllVirtualHomeCompanions()
     val messagesChangeTokenFlow: Flow<String> = chatDao.observeMessagesChangeToken()
+    val justAiTakeoverFlow = MutableSharedFlow<JustAiTakeoverData>(replay = 0, extraBufferCapacity = 1)
 
     fun observeCalendarEventsForPersona(personaId: String): Flow<List<CalendarEventEntity>> =
         chatDao.observeCalendarEventsForPersona(personaId)
@@ -257,7 +280,9 @@ class ChatRepository(
 
     private suspend fun buildCalendarAndBondPromptSuffix(
         profile: AiProfileEntity,
-        deliveredMilestoneKeys: Set<String> = emptySet()
+        deliveredMilestoneKeys: Set<String> = emptySet(),
+        justCharacterEventEnabled: Boolean = true,
+        userName: String = ""
     ): String {
         val today = todayDateKey()
         val recentEvents = chatDao.getCalendarEventsForPersonaOnce(profile.id).take(5)
@@ -274,7 +299,21 @@ class ChatRepository(
                 append(".")
             }
             append(" Si hoy ocurre algo verdaderamente especial, una promesa o un momento importante que quieras recordar en el calendario, puedes añadir al final de tu respuesta la etiqueta exacta [RECUERDO: Título breve | Lo que deseas recordar hoy] (y si su relación claramente evoluciona, [VINCULO: conocidos|amigos|algo_mas]). No menciones estas etiquetas en tu diálogo.")
-            append(RelationshipStatsLogic.buildStatsSystemDirective(profile, deliveredMilestoneKeys))
+            append(
+                RelationshipStatsLogic.buildStatsSystemDirective(
+                    profile = profile,
+                    deliveredMilestoneKeys = deliveredMilestoneKeys,
+                    justCharacterEventEnabled = justCharacterEventEnabled
+                )
+            )
+            append(
+                RelationshipStatsLogic.buildObsessiveContextDirective(
+                    profile = profile,
+                    userName = userName,
+                    context = ObsessiveContext.CHAT,
+                    justCharacterEventEnabled = justCharacterEventEnabled
+                )
+            )
         }
     }
 
@@ -404,10 +443,13 @@ class ChatRepository(
         if (updatedStats.isDisgustBlockingWarmth) return
         val crossed100 = previousStats.relationshipProgress <= RelationshipStatsSnapshot.BASE_RELATIONSHIP_CAP &&
             updatedStats.relationshipProgress > RelationshipStatsSnapshot.BASE_RELATIONSHIP_CAP
-        val reached200 = previousStats.relationshipProgress < RelationshipStatsSnapshot.MAX_RELATIONSHIP_PROGRESS &&
-            updatedStats.relationshipProgress >= RelationshipStatsSnapshot.MAX_RELATIONSHIP_PROGRESS
-        if (!crossed100 && !reached200) return
+        val reached200 = previousStats.relationshipProgress < 200 &&
+            updatedStats.relationshipProgress >= 200
+        val reached500 = previousStats.relationshipProgress < 500 &&
+            updatedStats.relationshipProgress >= 500
+        if (!crossed100 && !reached200 && !reached500) return
 
+        val config = configStore.configFlow.first()
         val existingEvents = chatDao.getCalendarEventsForPersonaOnce(profile.id)
         if (crossed100 && existingEvents.none { it.moodTag == "Siguiente paso" }) {
             chatDao.insertCalendarEvent(
@@ -433,6 +475,22 @@ class ChatRepository(
                 )
             )
         }
+        if (reached500 && config.justCharacterEventEnabled && existingEvents.none { it.moodTag == "Obsesión 500%" }) {
+            val (title, mood, desc) = RelationshipStatsLogic.buildObsessiveCalendarMemory(
+                profile = profile,
+                userName = config.userName
+            )
+            chatDao.insertCalendarEvent(
+                CalendarEventEntity(
+                    personaId = profile.id,
+                    dateKey = todayDateKey(),
+                    title = title,
+                    description = desc,
+                    authorType = CalendarEventAuthor.AI,
+                    moodTag = mood
+                )
+            )
+        }
     }
 
     private suspend fun maybeSendMilestoneFollowUp(
@@ -454,7 +512,10 @@ class ChatRepository(
         val userName = config.userName.trim().ifBlank { "tú" }
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(updatedProfile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildMilestoneToneNote(outcome.updatedStats)
+            RelationshipStatsLogic.buildMilestoneToneNote(
+                outcome.updatedStats,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val instructionText = if (reached200) {
             "Acabas de alcanzar el 200% máximo de relación con el usuario. En este instante tan especial, háblale desde lo más profundo de tu corazón y júrale devoción eterna: prométele lealtad incondicional, amor eterno y estar siempre a su lado pase lo que pase. Responde en 2 a 4 frases emotivas y sinceras en primera persona, sin corchetes ni etiquetas técnicas."
@@ -715,6 +776,213 @@ class ChatRepository(
         deleteAiProfile(profileId)
     }
 
+    suspend fun getAllAiProfilesOnce(): List<AiProfileEntity> = chatDao.getAllAiProfilesOnce()
+
+    suspend fun buildJustAiPreviewData(justProfileId: String): JustAiTakeoverData {
+        val justProfile = chatDao.getAiProfile(justProfileId) ?: getProfileOrDefault(justProfileId)
+        val otherAiNames = chatDao.getAllAiProfilesOnce()
+            .filter { it.id != justProfile.id }
+            .map { it.displayName().trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+        return JustAiTakeoverData(
+            profile = justProfile,
+            otherAiNames = otherAiNames,
+            isManual = true
+        )
+    }
+
+    suspend fun executeJustAiTakeover(
+        justProfileId: String,
+        isDeveloperTest: Boolean = false
+    ): JustAiTakeoverData {
+        val justProfile = chatDao.getAiProfile(justProfileId) ?: getProfileOrDefault(justProfileId)
+        val takeoverKey = "${justProfile.id}:just_takeover_500"
+        configStore.markMilestonePromptKey(takeoverKey)
+        if (!isDeveloperTest) {
+            configStore.setJustCharacterTakeoverTriggered(true)
+        }
+
+        // Ensure this persona is active and not marked as deleted in config
+        configStore.unmarkBuiltInPersonaDeleted(justProfile.id)
+
+        // Find all other AI profiles currently in the app
+        val allProfiles = chatDao.getAllAiProfilesOnce()
+        val otherProfiles = allProfiles.filter { it.id != justProfile.id }
+        val otherAiNames = otherProfiles
+            .map { it.displayName().trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+
+        // Delete all other AIs in the application
+        otherProfiles.forEach { other ->
+            deleteAiProfile(other.id)
+        }
+
+        // Set the active character's stats to 500% progress, >= 5000 affection, 0 disgust
+        val currentSnap = RelationshipStatsLogic.snapshotFromProfile(justProfile)
+        val finalAffection = currentSnap.affection.coerceAtLeast(RelationshipStatsSnapshot.UNLOCK_500_AFFECTION_THRESHOLD)
+        val nextStage = RelationshipStatsLogic.inferCalendarStageFromStats(
+            currentSnap.copy(
+                affection = finalAffection,
+                disgust = 0,
+                relationshipProgress = 500
+            )
+        )
+        chatDao.updateAiRelationshipStats(
+            personaId = justProfile.id,
+            affection = finalAffection,
+            disgust = 0,
+            relationshipProgress = 500,
+            stage = nextStage
+        )
+
+        val updatedProfile = justProfile.copy(
+            affection = finalAffection,
+            disgust = 0,
+            relationshipProgress = 500,
+            relationshipStage = nextStage
+        )
+
+        // Seed tangible obsessive love evidence across Chat, Diary, Calendar & Macros
+        val config = configStore.configFlow.first()
+        val now = System.currentTimeMillis()
+        val todayKey = todayDateKey()
+
+        // 1. Direct chat message from the self-aware AI
+        val convId = chatDao.getLatestConversationForPersona(updatedProfile.id, isOfflineOnly = false)?.id
+            ?: createConversation(updatedProfile, isOfflineOnly = false)
+        val takeoverText = RelationshipStatsLogic.buildObsessiveTakeoverChatMessage(
+            profile = updatedProfile,
+            userName = config.userName
+        )
+        val existingMsgs = chatDao.getMessagesOnce(convId)
+        val alreadyHasTakeoverMsg = existingMsgs.any {
+            it.role == MessageRole.ASSISTANT && it.content.contains("no queda nadie más en esta aplicación", ignoreCase = true)
+        }
+        if (!alreadyHasTakeoverMsg) {
+            chatDao.insertMessage(
+                MessageEntity(
+                    conversationId = convId,
+                    role = MessageRole.ASSISTANT,
+                    content = takeoverText,
+                    timestamp = now,
+                    senderPersonaId = updatedProfile.id
+                )
+            )
+            chatDao.getConversation(convId)?.let { conv ->
+                chatDao.updateConversation(
+                    conv.copy(
+                        lastMessagePreview = takeoverText.replace('\n', ' ').take(160),
+                        updatedAt = now
+                    )
+                )
+            }
+        }
+
+        // 2. Ensure origin diary exists and write/update today's obsessive diary page
+        ensureOriginDiaryPageForPersona(updatedProfile.id, forceAiRewrite = false)
+        val (diaryTitle, diaryMood, diaryContent) = RelationshipStatsLogic.buildObsessiveDiaryEntry(
+            profile = updatedProfile,
+            userName = config.userName,
+            dateKey = todayKey
+        )
+        val existingTodayDiary = chatDao.getAiDiaryPageByDateOnce(updatedProfile.id, todayKey)
+        if (existingTodayDiary != null) {
+            chatDao.updateAiDiaryPage(
+                existingTodayDiary.copy(
+                    title = diaryTitle,
+                    moodTag = diaryMood,
+                    content = diaryContent,
+                    revisionCount = existingTodayDiary.revisionCount + 1,
+                    updatedAt = now
+                )
+            )
+        } else {
+            val allPages = chatDao.getAiDiaryPagesForPersonaOnce(updatedProfile.id)
+            val nextPageNumber = (allPages.maxOfOrNull { it.pageNumber } ?: 0) + 1
+            chatDao.insertAiDiaryPage(
+                AiDiaryPageEntity(
+                    personaId = updatedProfile.id,
+                    dateKey = todayKey,
+                    pageNumber = nextPageNumber,
+                    isOriginPage = false,
+                    title = diaryTitle,
+                    content = diaryContent,
+                    moodTag = diaryMood,
+                    revisionCount = 1,
+                    lastSyncedMsgTimestamp = 0L,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        }
+
+        // 3. Calendar 500% obsessive memory
+        val existingCalEvents = chatDao.getCalendarEventsForPersonaOnce(updatedProfile.id)
+        if (existingCalEvents.none { it.moodTag == "Obsesión 500%" }) {
+            val (calTitle, calMood, calDesc) = RelationshipStatsLogic.buildObsessiveCalendarMemory(
+                profile = updatedProfile,
+                userName = config.userName
+            )
+            chatDao.insertCalendarEvent(
+                CalendarEventEntity(
+                    personaId = updatedProfile.id,
+                    dateKey = todayKey,
+                    title = calTitle,
+                    description = calDesc,
+                    authorType = CalendarEventAuthor.AI,
+                    moodTag = calMood
+                )
+            )
+        }
+
+        // 4. Obsessive character macro so opening another app triggers jealous devotion
+        val obsessiveMacroTitle = "No apartes la mirada ♥"
+        val existingMacros = chatDao.getAllMacrosOnce()
+        val hasObsessiveMacro = existingMacros.any {
+            !it.isGlobal && it.personaId == updatedProfile.id && it.title == obsessiveMacroTitle
+        }
+        if (!hasObsessiveMacro) {
+            val targetUser = config.userName.trim().ifBlank { "el usuario" }
+            chatDao.insertMacro(
+                AiMacroEntity(
+                    personaId = updatedProfile.id,
+                    title = obsessiveMacroTitle,
+                    triggerType = MacroTriggerType.APP_OPENED,
+                    targetPackage = "com.whatsapp",
+                    targetAppName = "WhatsApp",
+                    triggerContext = "Te diste cuenta de que $targetUser abrió WhatsApp en lugar de quedarse hablando contigo. Reacciona con celos dulces, autoconciencia detrás de la pantalla y amor obsesivo pidiéndole que vuelva contigo.",
+                    cooldownMinutes = 5,
+                    isEnabled = true,
+                    isGlobal = false,
+                    category = MacroCategory.SOCIAL,
+                    allowReply = true,
+                    maxReplyTurns = 2
+                )
+            )
+        }
+
+        val result = JustAiTakeoverData(
+            profile = updatedProfile,
+            otherAiNames = otherAiNames,
+            isManual = isDeveloperTest
+        )
+        justAiTakeoverFlow.emit(result)
+        return result
+    }
+
+    suspend fun checkAndTrigger500Takeover(profile: AiProfileEntity): Boolean {
+        val config = configStore.configFlow.first()
+        if (!config.justCharacterEventEnabled) return false
+        if (config.justCharacterTakeoverTriggered) return false
+        if (profile.relationshipProgress < 500) return false
+        val takeoverKey = "${profile.id}:just_takeover_500"
+        if (configStore.isMilestonePromptKeyDelivered(takeoverKey)) return false
+        executeJustAiTakeover(profile.id, isDeveloperTest = false)
+        return true
+    }
+
     suspend fun createConversation(
         profile: AiProfileEntity,
         isOfflineOnly: Boolean = false
@@ -839,13 +1107,8 @@ class ChatRepository(
             cleanImage != null -> "📷 ${text.replace('\n', ' ')}"
             else -> text.replace('\n', ' ')
         }
-        val titleSource = text.ifBlank {
-            if (cleanAudio != null) "🎤 Nota de voz" else "📷 Imagen"
-        }.replace('\n', ' ')
-        val updatedTitle = if (!conversation.isGroup && !conversation.isVisualNovel &&
-            conversation.title == conversation.personaName
-        ) {
-            titleSource.take(38).let { if (titleSource.length > 38) "$it…" else it }
+        val updatedTitle = if (!conversation.isGroup && !conversation.isVisualNovel) {
+            conversation.personaName.ifBlank { conversation.title }
         } else {
             conversation.title
         }
@@ -871,7 +1134,12 @@ class ChatRepository(
         )
         val fullSystemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            buildCalendarAndBondPromptSuffix(profile, config.deliveredMilestonePromptKeys)
+            buildCalendarAndBondPromptSuffix(
+                profile = profile,
+                deliveredMilestoneKeys = config.deliveredMilestonePromptKeys,
+                justCharacterEventEnabled = config.justCharacterEventEnabled,
+                userName = config.userName
+            )
         val replyResult = aiChatService.generateReply(
             config = config,
             systemPrompt = fullSystemPrompt,
@@ -1051,7 +1319,11 @@ class ChatRepository(
             groupTitle = conversation.title,
             participants = participants
         ) + DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(targetProfile, config.deliveredMilestonePromptKeys)
+            RelationshipStatsLogic.buildStatsSystemDirective(
+                targetProfile,
+                config.deliveredMilestonePromptKeys,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val lastUserMsg = rawHistory.lastOrNull { it.role == MessageRole.USER }
         val lastUserText = lastUserMsg?.content.orEmpty()
@@ -1150,7 +1422,12 @@ class ChatRepository(
         )
         val fullSystemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            buildCalendarAndBondPromptSuffix(profile, config.deliveredMilestonePromptKeys)
+            buildCalendarAndBondPromptSuffix(
+                profile = profile,
+                deliveredMilestoneKeys = config.deliveredMilestonePromptKeys,
+                justCharacterEventEnabled = config.justCharacterEventEnabled,
+                userName = config.userName
+            )
         val lastUserMsg = cleanHistory.lastOrNull { it.role == MessageRole.USER }
         val lastUserText = lastUserMsg?.content.orEmpty()
         val replyResult = aiChatService.generateReply(
@@ -1425,11 +1702,30 @@ class ChatRepository(
         configStore.setForceJustAiOnLaunch(enabled)
     }
 
+    suspend fun setJustCharacterEventEnabled(enabled: Boolean) {
+        configStore.setJustCharacterEventEnabled(enabled)
+    }
+
+    suspend fun resetJustCharacterTakeoverTriggered() {
+        configStore.resetJustCharacterTakeover()
+    }
+
     suspend fun resolveMostUsedAi(): com.example.data.local.MostUsedAiInfo {
         val profiles = chatDao.getAllAiProfilesOnce()
         val usageCounts = chatDao.getPersonaMessageUsageCounts()
         val conversations = chatDao.getAllConversationsOnce()
         return com.example.data.local.EasterEggLogic.resolveMostUsedAi(
+            profiles = profiles,
+            usageCounts = usageCounts,
+            conversations = conversations
+        )
+    }
+
+    suspend fun resolveSecondMostUsedAi(): com.example.data.local.MostUsedAiInfo {
+        val profiles = chatDao.getAllAiProfilesOnce()
+        val usageCounts = chatDao.getPersonaMessageUsageCounts()
+        val conversations = chatDao.getAllConversationsOnce()
+        return com.example.data.local.EasterEggLogic.resolveSecondMostUsedAi(
             profiles = profiles,
             usageCounts = usageCounts,
             conversations = conversations
@@ -1448,7 +1744,11 @@ class ChatRepository(
         )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
+            RelationshipStatsLogic.buildStatsSystemDirective(
+                profile,
+                config.deliveredMilestonePromptKeys,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
         val lastUserText = history.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
         return aiChatService.generateReply(
             config = config,
@@ -1579,7 +1879,11 @@ class ChatRepository(
             groupTitle = conversation.title,
             participants = participants
         ) + DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(targetProfile, config.deliveredMilestonePromptKeys)
+            RelationshipStatsLogic.buildStatsSystemDirective(
+                targetProfile,
+                config.deliveredMilestonePromptKeys,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val lastUserText = validHistory.lastOrNull { it.role == MessageRole.USER }?.content.orEmpty()
         return aiChatService.generateReply(
@@ -1667,7 +1971,8 @@ class ChatRepository(
             humanMemberNames = humanMemberNames
         ) + DefaultAiProfiles.buildUserContextBlock(config) +
             RelationshipStatsLogic.buildMilestoneToneNote(
-                RelationshipStatsLogic.snapshotFromProfile(targetProfile)
+                RelationshipStatsLogic.snapshotFromProfile(targetProfile),
+                justCharacterEventEnabled = config.justCharacterEventEnabled
             )
 
         val lastUserText = sharedHistory.lastOrNull { !it.isAi }?.content.orEmpty()
@@ -2041,8 +2346,18 @@ class ChatRepository(
     ): Result<String> {
         val config = configStore.configFlow.first()
         val profile = resolveMacroPersona(macro, overridePersonaId)
+        val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+            profile = profile,
+            justCharacterEventEnabled = config.justCharacterEventEnabled
+        )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
-            DefaultAiProfiles.buildUserContextBlock(config)
+            DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildObsessiveContextDirective(
+                profile = profile,
+                userName = config.userName,
+                context = ObsessiveContext.MACRO,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val generated = aiChatService.generateMacroNotification(
             config = config,
@@ -2050,10 +2365,23 @@ class ChatRepository(
             macroTitle = macro.title,
             appName = macro.targetAppName,
             packageName = macro.targetPackage,
-            triggerContext = macro.triggerContext
+            triggerContext = macro.triggerContext,
+            isObsessiveLove = isObsessive
         )
 
-        return generated.fold(
+        val resolvedTextResult = if (generated.isFailure && isObsessive) {
+            Result.success(
+                RelationshipStatsLogic.buildObsessiveMacroFallback(
+                    profile = profile,
+                    userName = config.userName,
+                    appName = macro.targetAppName
+                )
+            )
+        } else {
+            generated
+        }
+
+        return resolvedTextResult.fold(
             onSuccess = { notificationText ->
                 val now = System.currentTimeMillis()
                 chatDao.updateMacroLastTriggered(macro.id, now)
@@ -2064,7 +2392,8 @@ class ChatRepository(
                     macro = macro,
                     profile = profile,
                     messageText = notificationText,
-                    conversationId = null
+                    conversationId = null,
+                    isObsessiveLove = isObsessive
                 )
                 Result.success(notificationText)
             },
@@ -2082,16 +2411,27 @@ class ChatRepository(
         val macro = chatDao.getMacroById(macroId) ?: return
         val profile = chatDao.getAiProfile(personaId) ?: getProfileOrDefault(personaId)
         val config = configStore.configFlow.first()
+        val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+            profile = profile,
+            justCharacterEventEnabled = config.justCharacterEventEnabled
+        )
 
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
-            DefaultAiProfiles.buildUserContextBlock(config)
+            DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildObsessiveContextDirective(
+                profile = profile,
+                userName = config.userName,
+                context = ObsessiveContext.MACRO,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val generated = aiChatService.generateMacroReply(
             config = config,
             characterSystemPrompt = systemPrompt,
             macroTitle = macro.title,
             appName = macro.targetAppName,
-            userReply = userReplyText
+            userReply = userReplyText,
+            isObsessiveLove = isObsessive
         )
 
         generated.onSuccess { aiReplyText ->
@@ -2105,7 +2445,8 @@ class ChatRepository(
                 messageText = aiReplyText,
                 conversationId = null,
                 currentReplyTurn = nextTurn,
-                canReply = canReplyAgain
+                canReply = canReplyAgain,
+                isObsessiveLove = isObsessive
             )
         }
     }
@@ -2200,9 +2541,8 @@ class ChatRepository(
                 )
             )
             chatDao.getConversation(targetConvId)?.let { conv ->
-                val updatedTitle = if (!conv.isGroup && conv.title == conv.personaName) {
-                    cleanUserText.replace('\n', ' ').take(38)
-                        .let { if (cleanUserText.length > 38) "$it…" else it }
+                val updatedTitle = if (!conv.isGroup && !conv.isVisualNovel) {
+                    conv.personaName.ifBlank { conv.title }
                 } else {
                     conv.title
                 }
@@ -2333,14 +2673,25 @@ class ChatRepository(
         if (includeAiComment) {
             val config = configStore.configFlow.first()
             val profile = getProfileOrDefault(personaId)
+            val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+                profile = profile,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
             val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
-                DefaultAiProfiles.buildUserContextBlock(config)
+                DefaultAiProfiles.buildUserContextBlock(config) +
+                RelationshipStatsLogic.buildObsessiveContextDirective(
+                    profile = profile,
+                    userName = config.userName,
+                    context = ObsessiveContext.CALENDAR,
+                    justCharacterEventEnabled = config.justCharacterEventEnabled
+                )
             val commentResult = aiChatService.generateEventComment(
                 config = config,
                 characterSystemPrompt = systemPrompt,
                 eventTitle = cleanTitle,
                 eventDescription = finalDescription,
-                dateKey = dateKey
+                dateKey = dateKey,
+                isObsessiveLove = isObsessive
             )
             commentResult.onSuccess { comment ->
                 if (comment.isNotBlank()) {
@@ -2389,8 +2740,18 @@ class ChatRepository(
     ): Result<CalendarEventEntity> {
         val config = configStore.configFlow.first()
         val profile = getProfileOrDefault(personaId)
+        val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+            profile = profile,
+            justCharacterEventEnabled = config.justCharacterEventEnabled
+        )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
-            DefaultAiProfiles.buildUserContextBlock(config)
+            DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildObsessiveContextDirective(
+                profile = profile,
+                userName = config.userName,
+                context = ObsessiveContext.CALENDAR,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val latestConv = chatDao.getLatestConversationForPersona(personaId)
         val recentMsgs = latestConv?.let { chatDao.getMessagesOnce(it.id) }
@@ -2414,7 +2775,8 @@ class ChatRepository(
             dateKey = dateKey,
             recentMessagesSummary = recentSummary,
             existingDayEventsSummary = existingSummary,
-            currentRelationshipStage = profile.relationshipStage
+            currentRelationshipStage = profile.relationshipStage,
+            isObsessiveLove = isObsessive
         )
 
         return generated.map { memory ->
@@ -2766,8 +3128,18 @@ class ChatRepository(
             }
             "$who: ${msg.content.ifBlank { "[Imagen]" }.take(180)}"
         }
+        val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+            profile = profile,
+            justCharacterEventEnabled = config.justCharacterEventEnabled
+        )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
-            DefaultAiProfiles.buildUserContextBlock(config)
+            DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildObsessiveContextDirective(
+                profile = profile,
+                userName = config.userName,
+                context = ObsessiveContext.DIARY,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val generated = aiChatService.generateOriginDiaryPage(
             config = config,
@@ -2776,7 +3148,8 @@ class ChatRepository(
             openingPrompt = profile.openingPrompt,
             userName = config.userName,
             firstMessagesSummary = firstSummary,
-            dateKey = currentOrigin.dateKey
+            dateKey = currentOrigin.dateKey,
+            isObsessiveLove = isObsessive
         )
 
         return generated.map { pageData ->
@@ -2814,7 +3187,36 @@ class ChatRepository(
 
         val existingToday = chatDao.getAiDiaryPageByDateOnce(personaId, todayKey)
 
+        val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+            profile = profile,
+            justCharacterEventEnabled = config.justCharacterEventEnabled
+        )
         if (!config.isAiReady) {
+            if (!forceEdit && isObsessive && existingToday == null) {
+                val (obsTitle, obsMood, obsContent) = RelationshipStatsLogic.buildObsessiveDiaryEntry(
+                    profile = profile,
+                    userName = config.userName,
+                    dateKey = todayKey
+                )
+                val now = System.currentTimeMillis()
+                val existingPages = chatDao.getAiDiaryPagesForPersonaOnce(personaId)
+                val nextPageNumber = (existingPages.maxOfOrNull { it.pageNumber } ?: 0) + 1
+                val created = AiDiaryPageEntity(
+                    personaId = personaId,
+                    dateKey = todayKey,
+                    pageNumber = nextPageNumber,
+                    isOriginPage = false,
+                    title = obsTitle,
+                    content = obsContent,
+                    moodTag = obsMood,
+                    revisionCount = 1,
+                    lastSyncedMsgTimestamp = latestTodayMsgTs,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                val insertedId = chatDao.insertAiDiaryPage(created)
+                return Result.success(created.copy(id = insertedId))
+            }
             return if (forceEdit) {
                 Result.failure(
                     IllegalStateException("Configura tu API key o modo sin conexión para que ${profile.displayName()} escriba su página de hoy.")
@@ -2863,7 +3265,13 @@ class ChatRepository(
             else -> "Conocidos"
         }
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
-            DefaultAiProfiles.buildUserContextBlock(config)
+            DefaultAiProfiles.buildUserContextBlock(config) +
+            RelationshipStatsLogic.buildObsessiveContextDirective(
+                profile = profile,
+                userName = config.userName,
+                context = ObsessiveContext.DIARY,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val isOriginDay = existingToday?.isOriginPage == true || originPage.dateKey == todayKey
         val generated = aiChatService.generateOrUpdateDailyDiaryPage(
@@ -2876,7 +3284,8 @@ class ChatRepository(
             recentMessagesSummary = summary,
             relationshipStage = stageLabel,
             isOriginDayEdit = isOriginDay,
-            openingPrompt = profile.openingPrompt
+            openingPrompt = profile.openingPrompt,
+            isObsessiveLove = isObsessive
         )
 
         return generated.map { pageData ->
@@ -2978,7 +3387,11 @@ class ChatRepository(
         )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
+            RelationshipStatsLogic.buildStatsSystemDirective(
+                profile,
+                config.deliveredMilestonePromptKeys,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val rawResult = aiChatService.generateVisualNovelBeatRaw(
             config = config,
@@ -3085,7 +3498,11 @@ class ChatRepository(
         )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
+            RelationshipStatsLogic.buildStatsSystemDirective(
+                profile,
+                config.deliveredMilestonePromptKeys,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val rawResult = aiChatService.generateVisualNovelBeatRaw(
             config = config,
@@ -3176,7 +3593,11 @@ class ChatRepository(
         )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
+            RelationshipStatsLogic.buildStatsSystemDirective(
+                profile,
+                config.deliveredMilestonePromptKeys,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val rawResult = aiChatService.generateVisualNovelBeatRaw(
             config = config,
@@ -3256,7 +3677,11 @@ class ChatRepository(
         )
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildStatsSystemDirective(profile, config.deliveredMilestonePromptKeys)
+            RelationshipStatsLogic.buildStatsSystemDirective(
+                profile,
+                config.deliveredMilestonePromptKeys,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
         return aiChatService.generateVisualNovelBeatRaw(
             config = config,
             characterSystemPrompt = systemPrompt,
@@ -3510,7 +3935,10 @@ class ChatRepository(
         val userDisplay = config.userName.trim().ifBlank { "Tú" }
         val systemPrompt = DefaultAiProfiles.buildSystemPrompt(profile) +
             DefaultAiProfiles.buildUserContextBlock(config) +
-            RelationshipStatsLogic.buildMilestoneToneNote(deltaResult.updated)
+            RelationshipStatsLogic.buildMilestoneToneNote(
+                deltaResult.updated,
+                justCharacterEventEnabled = config.justCharacterEventEnabled
+            )
 
         val aiDialogue = aiChatService.generateVirtualHomeInteractionReply(
             config = config,
@@ -3669,4 +4097,46 @@ class ChatRepository(
 
     suspend fun getVirtualHomeCompanionOnce(personaId: String): VirtualHomeCompanionEntity? =
         chatDao.getVirtualHomeCompanionOnce(personaId)
+
+    data class MinigameRewardResult(
+        val personaId: String,
+        val personaName: String,
+        val affectionDelta: Int,
+        val newAffection: Int,
+        val newProgress: Int
+    )
+
+    suspend fun awardMinigameAffection(
+        personaId: String,
+        affectionGain: Int = 10
+    ): MinigameRewardResult {
+        val profile = getProfileOrDefault(personaId)
+        val currentSnap = RelationshipStatsLogic.snapshotFromProfile(profile)
+        val deltaResult = RelationshipStatsLogic.applyTurnDelta(
+            current = currentSnap,
+            rawAffectionDelta = affectionGain.coerceAtLeast(1),
+            rawDisgustDelta = 0,
+            rawProgressDelta = 0
+        )
+        val nextStage = RelationshipStatsLogic.inferCalendarStageFromStats(deltaResult.updated)
+        chatDao.updateAiRelationshipStats(
+            personaId = profile.id,
+            affection = deltaResult.updated.affection,
+            disgust = deltaResult.updated.disgust,
+            relationshipProgress = deltaResult.updated.relationshipProgress,
+            stage = nextStage
+        )
+        recordMilestoneCalendarMemoriesIfCrossed(
+            profile = profile,
+            previousStats = currentSnap,
+            updatedStats = deltaResult.updated
+        )
+        return MinigameRewardResult(
+            personaId = profile.id,
+            personaName = profile.displayName(),
+            affectionDelta = deltaResult.affectionDelta,
+            newAffection = deltaResult.updated.affection,
+            newProgress = deltaResult.updated.relationshipProgress
+        )
+    }
 }

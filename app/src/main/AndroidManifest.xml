@@ -52,14 +52,26 @@
 
         <service
             android:name=".macro.MacroMonitorService"
+            android:exported="false" />
+
+        <service
+            android:name=".macro.MacroCheckJobService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <receiver
             android:name=".notifications.ChatReminderReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="com.example.action.FIRE_CHAT_REMINDER" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".macro.MacroAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.action.CHECK_MACROS" />
             </intent-filter>
         </receiver>
 

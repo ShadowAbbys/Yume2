@@ -89,6 +89,7 @@ fun DraggableRelationshipStatsFab(
     containerHeightPx: Float,
     topPaddingPx: Float,
     bottomPaddingPx: Float,
+    justCharacterEventEnabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -130,8 +131,10 @@ fun DraggableRelationshipStatsFab(
     }
 
     val isDisgustDominant = snapshot.disgust > snapshot.affection + 20
+    val isObsessive = justCharacterEventEnabled && snapshot.hasReached500 && !isDisgustDominant
     val accentColor = when {
         isDisgustDominant -> MaterialTheme.colorScheme.error
+        isObsessive -> extended.obsessiveAccent
         snapshot.is200CapUnlocked -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.primary
     }
@@ -139,12 +142,16 @@ fun DraggableRelationshipStatsFab(
     Surface(
         onClick = onClick,
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        color = if (isObsessive) {
+            extended.obsessiveContainer.copy(alpha = 0.96f)
+        } else {
+            MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+        },
         shadowElevation = 6.dp,
         tonalElevation = 3.dp,
         border = BorderStroke(
-            width = 1.2.dp,
-            color = accentColor.copy(alpha = 0.45f)
+            width = if (isObsessive) 1.5.dp else 1.2.dp,
+            color = accentColor.copy(alpha = if (isObsessive) 0.72f else 0.45f)
         ),
         modifier = modifier
             .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
@@ -178,13 +185,16 @@ fun DraggableRelationshipStatsFab(
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
-                            if (isDisgustDominant) {
-                                listOf(
+                            when {
+                                isDisgustDominant -> listOf(
                                     MaterialTheme.colorScheme.error,
                                     MaterialTheme.colorScheme.error.copy(alpha = 0.78f)
                                 )
-                            } else {
-                                listOf(extended.bubbleOutgoingStart, extended.bubbleOutgoingEnd)
+                                isObsessive -> listOf(
+                                    extended.obsessiveAccent,
+                                    extended.obsessiveAccent.copy(alpha = 0.8f)
+                                )
+                                else -> listOf(extended.bubbleOutgoingStart, extended.bubbleOutgoingEnd)
                             }
                         )
                     )
@@ -202,10 +212,14 @@ fun DraggableRelationshipStatsFab(
             }
             Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 Text(
-                    text = "${snapshot.relationshipProgress}%",
+                    text = if (isObsessive) {
+                        stringResource(R.string.stats_obsessive_pill_hint)
+                    } else {
+                        "${snapshot.relationshipProgress}%"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = if (isObsessive) extended.obsessiveOnContainer else MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = if (isDisgustDominant) {
@@ -214,7 +228,7 @@ fun DraggableRelationshipStatsFab(
                         "Cariño ${snapshot.affection}"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (isObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -226,6 +240,7 @@ fun DraggableRelationshipStatsFab(
 fun RelationshipStatsSheet(
     profiles: List<AiProfileEntity>,
     initialPersonaId: String?,
+    justCharacterEventEnabled: Boolean = true,
     onResetStats: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -248,6 +263,7 @@ fun RelationshipStatsSheet(
     }
 
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showObsessiveResetBlock by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extended = NexoThemeTokens.colors
 
@@ -378,7 +394,10 @@ fun RelationshipStatsSheet(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = RelationshipStatsLogic.describeCurrentTreatment(snapshot),
+                            text = RelationshipStatsLogic.describeCurrentTreatment(
+                                snapshot = snapshot,
+                                justCharacterEventEnabled = justCharacterEventEnabled
+                            ),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -440,11 +459,18 @@ fun RelationshipStatsSheet(
                 personaName = activeProfile.displayName(),
                 snapshot = snapshot,
                 trackColor = extended.searchPillBg,
-                borderColor = extended.subtleBorder
+                borderColor = extended.subtleBorder,
+                justCharacterEventEnabled = justCharacterEventEnabled
             )
 
             OutlinedButton(
-                onClick = { showResetConfirm = true },
+                onClick = {
+                    if (justCharacterEventEnabled && snapshot.hasReached500) {
+                        showObsessiveResetBlock = true
+                    } else {
+                        showResetConfirm = true
+                    }
+                },
                 shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 modifier = Modifier
@@ -513,6 +539,22 @@ fun RelationshipStatsSheet(
                     modifier = Modifier.testTag("cancel_reset_stats_button")
                 ) {
                     Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showObsessiveResetBlock) {
+        AlertDialog(
+            onDismissRequest = { showObsessiveResetBlock = false },
+            title = { Text(stringResource(R.string.obsessive_block_reset_title, activeProfile.displayName())) },
+            text = { Text(stringResource(R.string.obsessive_block_reset_body, activeProfile.displayName())) },
+            confirmButton = {
+                Button(
+                    onClick = { showObsessiveResetBlock = false },
+                    modifier = Modifier.testTag("dismiss_obsessive_reset_block_button")
+                ) {
+                    Text(stringResource(R.string.obsessive_block_cta))
                 }
             }
         )
@@ -674,7 +716,8 @@ private fun RelationshipProgressCard(
     personaName: String,
     snapshot: RelationshipStatsSnapshot,
     trackColor: Color,
-    borderColor: Color
+    borderColor: Color,
+    justCharacterEventEnabled: Boolean = true
 ) {
     val extended = NexoThemeTokens.colors
     val tier1Fraction by animateFloatAsState(
@@ -941,8 +984,13 @@ private fun RelationshipProgressCard(
             }
 
             if (highestMilestone > 0) {
+                val isObsessiveMilestone = highestMilestone == 500 && justCharacterEventEnabled
                 val (titleRes, descRes) = when (highestMilestone) {
-                    500 -> R.string.stats_milestone_500_title to R.string.stats_milestone_500_desc
+                    500 -> if (isObsessiveMilestone) {
+                        R.string.stats_milestone_500_obsessive_title to R.string.stats_milestone_500_obsessive_desc
+                    } else {
+                        R.string.stats_milestone_500_title to R.string.stats_milestone_500_desc
+                    }
                     400 -> R.string.stats_milestone_400_title to R.string.stats_milestone_400_desc
                     300 -> R.string.stats_milestone_300_title to R.string.stats_milestone_300_desc
                     200 -> R.string.stats_milestone_200_title to R.string.stats_milestone_200_desc
@@ -950,17 +998,17 @@ private fun RelationshipProgressCard(
                 }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (highestMilestone >= 200) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                    } else {
-                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                    color = when {
+                        isObsessiveMilestone -> extended.obsessiveContainer
+                        highestMilestone >= 200 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
                     },
                     border = BorderStroke(
-                        width = 1.dp,
-                        color = if (highestMilestone >= 200) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                        } else {
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
+                        width = if (isObsessiveMilestone) 1.2.dp else 1.dp,
+                        color = when {
+                            isObsessiveMilestone -> extended.obsessiveAccent.copy(alpha = 0.65f)
+                            highestMilestone >= 200 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            else -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
                         }
                     ),
                     modifier = Modifier
@@ -975,7 +1023,11 @@ private fun RelationshipProgressCard(
                         Icon(
                             imageVector = if (highestMilestone >= 200) Icons.Rounded.Favorite else Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = if (highestMilestone >= 200) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                            tint = when {
+                                isObsessiveMilestone -> extended.obsessiveAccent
+                                highestMilestone >= 200 -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.secondary
+                            },
                             modifier = Modifier.size(18.dp)
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -983,12 +1035,16 @@ private fun RelationshipProgressCard(
                                 text = stringResource(titleRes),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = if (highestMilestone >= 200) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSecondaryContainer
+                                color = when {
+                                    isObsessiveMilestone -> extended.obsessiveOnContainer
+                                    highestMilestone >= 200 -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                                }
                             )
                             Text(
                                 text = stringResource(descRes, personaName),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = if (isObsessiveMilestone) extended.obsessiveOnContainer else MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GroupAdd
@@ -62,6 +64,7 @@ import com.example.R
 import com.example.data.local.AiMacroEntity
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.MacroCategory
+import com.example.data.local.RelationshipStatsLogic
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.theme.NexoThemeTokens
 
@@ -114,10 +117,12 @@ fun AssistantsScreen(
     onAddMacroCategory: (String) -> Unit = {},
     onRenameMacroCategory: (String, String) -> Unit = { _, _ -> },
     onDeleteMacroCategory: (String) -> Unit = {},
+    justCharacterEventEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val extended = NexoThemeTokens.colors
     var profileToDelete by remember { mutableStateOf<AiProfileEntity?>(null) }
+    var obsessiveBlockProfile by remember { mutableStateOf<AiProfileEntity?>(null) }
     var activeSubTab by rememberSaveable { mutableStateOf(AssistantsSubTab.PERSONAS) }
 
     Column(
@@ -323,6 +328,7 @@ fun AssistantsScreen(
                 onAddCategory = onAddMacroCategory,
                 onRenameCategory = onRenameMacroCategory,
                 onDeleteCategory = onDeleteMacroCategory,
+                justCharacterEventEnabled = justCharacterEventEnabled,
                 modifier = Modifier.weight(1f)
             )
             return@Column
@@ -391,14 +397,26 @@ fun AssistantsScreen(
             }
 
             items(profiles, key = { it.id }) { profile ->
+                val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+                    profile = profile,
+                    justCharacterEventEnabled = justCharacterEventEnabled
+                )
                 Surface(
                     shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    color = if (isObsessive) {
+                        extended.obsessiveContainer.copy(alpha = 0.42f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(
-                            width = 1.dp,
-                            color = extended.subtleBorder.copy(alpha = 0.8f),
+                            width = if (isObsessive) 1.4.dp else 1.dp,
+                            color = if (isObsessive) {
+                                extended.obsessiveAccent.copy(alpha = 0.65f)
+                            } else {
+                                extended.subtleBorder.copy(alpha = 0.8f)
+                            },
                             shape = RoundedCornerShape(20.dp)
                         )
                         .testTag("assistant_card_${profile.id}")
@@ -414,7 +432,8 @@ fun AssistantsScreen(
                             PersonaAvatar(
                                 profile = profile,
                                 size = 58.dp,
-                                showOnlineDot = true
+                                showOnlineDot = true,
+                                isObsessive = isObsessive
                             )
 
                             Column(
@@ -430,7 +449,8 @@ fun AssistantsScreen(
                                         style = MaterialTheme.typography.titleLarge,
                                         color = MaterialTheme.colorScheme.onBackground,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     Surface(
                                         shape = CircleShape,
@@ -466,6 +486,33 @@ fun AssistantsScreen(
                                         }
                                     }
                                 }
+                                if (isObsessive) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = extended.obsessiveContainer,
+                                        border = BorderStroke(0.8.dp, extended.obsessiveAccent.copy(alpha = 0.6f)),
+                                        modifier = Modifier.testTag("assistant_obsessive_badge_${profile.id}")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Favorite,
+                                                contentDescription = null,
+                                                tint = extended.obsessiveAccent,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = stringResource(R.string.assistant_obsessive_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = extended.obsessiveOnContainer
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     text = if (profile.nickname.isNotBlank() &&
                                         !profile.nickname.trim().equals(profile.name, ignoreCase = true)
@@ -482,7 +529,14 @@ fun AssistantsScreen(
                             }
 
                             IconButton(
-                                onClick = { profileToDelete = profile },
+                                onClick = {
+                                    val snap = RelationshipStatsLogic.snapshotFromProfile(profile)
+                                    if (justCharacterEventEnabled && snap.hasReached500) {
+                                        obsessiveBlockProfile = profile
+                                    } else {
+                                        profileToDelete = profile
+                                    }
+                                },
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .testTag("delete_assistant_${profile.id}")
@@ -494,6 +548,16 @@ fun AssistantsScreen(
                                     modifier = Modifier.size(21.dp)
                                 )
                             }
+                        }
+
+                        if (isObsessive) {
+                            Text(
+                                text = stringResource(R.string.assistant_obsessive_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = extended.obsessiveAccent,
+                                modifier = Modifier.testTag("assistant_obsessive_note_${profile.id}")
+                            )
                         }
 
                         if (profile.appearance.isNotBlank()) {
@@ -669,6 +733,22 @@ fun AssistantsScreen(
             dismissButton = {
                 TextButton(onClick = { profileToDelete = null }) {
                     Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    obsessiveBlockProfile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { obsessiveBlockProfile = null },
+            title = { Text(stringResource(R.string.obsessive_block_delete_title, target.displayName())) },
+            text = { Text(stringResource(R.string.obsessive_block_delete_body, target.displayName())) },
+            confirmButton = {
+                Button(
+                    onClick = { obsessiveBlockProfile = null },
+                    modifier = Modifier.testTag("dismiss_obsessive_delete_block_button")
+                ) {
+                    Text(stringResource(R.string.obsessive_block_cta))
                 }
             }
         )

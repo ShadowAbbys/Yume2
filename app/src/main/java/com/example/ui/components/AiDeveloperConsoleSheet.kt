@@ -205,6 +205,7 @@ fun DeveloperConsolePasswordDialog(
 fun AiDeveloperConsoleSheet(
     profiles: List<AiProfileEntity>,
     initialPersonaId: String?,
+    justCharacterEventEnabled: Boolean = true,
     onSave: (
         personaId: String,
         affection: Int,
@@ -250,7 +251,10 @@ fun AiDeveloperConsoleSheet(
         disgust = disgust,
         relationshipProgress = effectiveProgress
     )
-    val liveTreatment = RelationshipStatsLogic.describeCurrentTreatment(previewSnapshot)
+    val liveTreatment = RelationshipStatsLogic.describeCurrentTreatment(
+        snapshot = previewSnapshot,
+        justCharacterEventEnabled = justCharacterEventEnabled
+    )
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

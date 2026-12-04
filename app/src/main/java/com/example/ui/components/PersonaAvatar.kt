@@ -13,6 +13,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.School
@@ -44,6 +45,7 @@ fun PersonaAvatar(
     fallbackPersonaId: String = "nexo",
     size: Dp = 48.dp,
     showOnlineDot: Boolean = true,
+    isObsessive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val avatarType = profile?.avatarType ?: defaultAvatarTypeForId(fallbackPersonaId)
@@ -53,6 +55,7 @@ fun PersonaAvatar(
         avatarPath = avatarPath,
         size = size,
         showOnlineDot = showOnlineDot,
+        isObsessive = isObsessive,
         modifier = modifier
     )
 }
@@ -63,6 +66,7 @@ fun PersonaAvatar(
     avatarPath: String? = null,
     size: Dp = 48.dp,
     showOnlineDot: Boolean = true,
+    isObsessive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val extended = NexoThemeTokens.colors
@@ -148,6 +152,38 @@ fun PersonaAvatar(
             }
         }
 
+        if (isObsessive) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(
+                        width = if (size >= 50.dp) 2.5.dp else 1.8.dp,
+                        color = extended.obsessiveAccent,
+                        shape = CircleShape
+                    )
+            )
+            if (size >= 26.dp) {
+                val heartBadgeSize = (size * 0.34f).coerceIn(13.dp, 20.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(heartBadgeSize)
+                        .clip(CircleShape)
+                        .background(extended.obsessiveAccent)
+                        .border(width = 1.5.dp, color = surfaceColor, shape = CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(heartBadgeSize * 0.6f)
+                    )
+                }
+            }
+        }
+
         if (showOnlineDot) {
             val dotSize = (size * 0.27f).coerceIn(9.dp, 14.dp)
             Box(
@@ -156,7 +192,7 @@ fun PersonaAvatar(
                     .offset(x = 1.dp, y = 1.dp)
                     .size(dotSize)
                     .clip(CircleShape)
-                    .background(extended.onlineDot)
+                    .background(if (isObsessive) extended.obsessiveAccent else extended.onlineDot)
                     .border(width = 2.dp, color = surfaceColor, shape = CircleShape)
             )
         }

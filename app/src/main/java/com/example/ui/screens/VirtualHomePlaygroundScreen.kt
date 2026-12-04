@@ -84,10 +84,15 @@ fun VirtualHomePlaygroundScreen(
     onBackClick: () -> Unit,
     onInteract: (actionKey: String, actionLabel: String) -> Unit,
     onMoveUser: (newX: Float, newY: Float) -> Unit,
+    justCharacterEventEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val extended = NexoThemeTokens.colors
     val snap = RelationshipStatsLogic.snapshotFromProfile(profile)
+    val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+        snapshot = snap,
+        justCharacterEventEnabled = justCharacterEventEnabled
+    )
 
     var userX by remember(companion.userPosX) { mutableStateOf(companion.userPosX) }
     var userY by remember(companion.userPosY) { mutableStateOf(companion.userPosY) }
@@ -122,7 +127,11 @@ fun VirtualHomePlaygroundScreen(
             .background(
                 Brush.verticalGradient(
                     listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                        if (isObsessive) {
+                            extended.obsessiveContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        },
                         MaterialTheme.colorScheme.surface,
                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                     )
@@ -201,17 +210,25 @@ fun VirtualHomePlaygroundScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = if (companion.hasBaby) stringResource(R.string.virtual_home_room_with_baby, companion.babyName) else stringResource(R.string.virtual_home_room_subtitle),
+                        text = when {
+                            isObsessive -> stringResource(R.string.virtual_home_obsessive_subtitle)
+                            companion.hasBaby -> stringResource(R.string.virtual_home_room_with_baby, companion.babyName)
+                            else -> stringResource(R.string.virtual_home_room_subtitle)
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f))
+                color = if (isObsessive) extended.obsessiveContainer else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isObsessive) extended.obsessiveAccent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                ),
+                modifier = if (isObsessive) Modifier.testTag("virtual_home_obsessive_badge") else Modifier
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -221,14 +238,18 @@ fun VirtualHomePlaygroundScreen(
                     Icon(
                         imageVector = Icons.Rounded.Favorite,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (isObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "${snap.relationshipProgress}%",
+                        text = if (isObsessive) {
+                            stringResource(R.string.virtual_home_obsessive_badge)
+                        } else {
+                            "${snap.relationshipProgress}%"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = if (isObsessive) extended.obsessiveOnContainer else MaterialTheme.colorScheme.primary
                     )
                 }
             }

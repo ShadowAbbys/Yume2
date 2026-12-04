@@ -39,10 +39,12 @@ object MacroNotificationHelper {
         val monitorChannel = NotificationChannel(
             CHANNEL_MONITOR,
             context.getString(R.string.macro_monitor_channel_name),
-            NotificationManager.IMPORTANCE_LOW
+            NotificationManager.IMPORTANCE_MIN
         ).apply {
             description = context.getString(R.string.macro_monitor_channel_desc)
             setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
         }
 
         manager.createNotificationChannel(alertsChannel)
@@ -69,7 +71,9 @@ object MacroNotificationHelper {
             )
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setShowWhen(false)
             .setContentIntent(pendingIntent)
             .build()
     }
@@ -81,7 +85,8 @@ object MacroNotificationHelper {
         messageText: String,
         conversationId: Long?,
         currentReplyTurn: Int = 0,
-        canReply: Boolean = true
+        canReply: Boolean = true,
+        isObsessiveLove: Boolean = false
     ): Boolean {
         if (!MacroPermissionHelper.hasNotificationPermission(context)) {
             return false
@@ -102,16 +107,28 @@ object MacroNotificationHelper {
         )
 
         val largeIconBitmap = loadCircularAvatarBitmap(profile.avatarPath)
+        val displayTitle = if (isObsessiveLove) "${profile.displayName()} ♥" else profile.displayName()
+        val subText = if (isObsessiveLove) {
+            context.getString(R.string.macro_obsessive_subtext, macro.targetAppName)
+        } else {
+            macro.targetAppName
+        }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_AI_MACROS)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(profile.name)
+            .setContentTitle(displayTitle)
             .setContentText(messageText)
-            .setSubText(macro.targetAppName)
+            .setSubText(subText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(messageText))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+
+        if (isObsessiveLove) {
+            builder.setColor(0xFFBE123C.toInt())
+        }
+
+        val notifId = ((macro.id.toInt() and 0x7FFF) * 100 + currentReplyTurn).coerceAtLeast(100)
 
         if (macro.allowReply && canReply && currentReplyTurn < macro.maxReplyTurns) {
             val remoteInput = androidx.core.app.RemoteInput.Builder(MacroReplyReceiver.EXTRA_REPLY_TEXT)
@@ -123,6 +140,7 @@ object MacroNotificationHelper {
                 putExtra(MacroReplyReceiver.EXTRA_MACRO_ID, macro.id)
                 putExtra(MacroReplyReceiver.EXTRA_PERSONA_ID, profile.id)
                 putExtra(MacroReplyReceiver.EXTRA_REPLY_TURN, currentReplyTurn)
+                putExtra(MacroReplyReceiver.EXTRA_NOTIFICATION_ID, notifId)
             }
             val replyPendingIntent = PendingIntent.getBroadcast(
                 context,
@@ -143,9 +161,6 @@ object MacroNotificationHelper {
         if (largeIconBitmap != null) {
             builder.setLargeIcon(largeIconBitmap)
         }
-
-        val notifId = ((macro.id * 31L + currentReplyTurn * 997L + System.currentTimeMillis() % 1000L).toInt())
-            .coerceAtLeast(100)
 
         return try {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())

@@ -28,7 +28,7 @@ class EasterEggLogicTest {
     }
 
     @Test
-    fun `shouldTriggerJustAiOnLaunch triggers strictly on 1 in 20 roll`() {
+    fun `shouldTriggerJustAiOnLaunch triggers when forced and does not trigger randomly`() {
         val hitRandom = object : Random() {
             override fun nextBits(bitCount: Int): Int = 0
             override fun nextInt(until: Int): Int = 0
@@ -38,7 +38,8 @@ class EasterEggLogicTest {
             override fun nextInt(until: Int): Int = 19
         }
 
-        assertTrue(EasterEggLogic.shouldTriggerJustAiOnLaunch(forceOnLaunch = false, random = hitRandom))
+        assertTrue(EasterEggLogic.shouldTriggerJustAiOnLaunch(forceOnLaunch = true, random = hitRandom))
+        assertFalse(EasterEggLogic.shouldTriggerJustAiOnLaunch(forceOnLaunch = false, random = hitRandom))
         assertFalse(EasterEggLogic.shouldTriggerJustAiOnLaunch(forceOnLaunch = false, random = missRandom))
     }
 
@@ -59,7 +60,7 @@ class EasterEggLogicTest {
     }
 
     @Test
-    fun `resolveLaunchEasterEgg gives 5 percent to Just Ai and 5 percent to Stay In Character`() {
+    fun `resolveLaunchEasterEgg gives correct types for rolls`() {
         val roll0 = object : Random() {
             override fun nextBits(bitCount: Int): Int = 0
             override fun nextInt(until: Int): Int = 0
@@ -68,14 +69,9 @@ class EasterEggLogicTest {
             override fun nextBits(bitCount: Int): Int = 1
             override fun nextInt(until: Int): Int = 1
         }
-        val roll2 = object : Random() {
-            override fun nextBits(bitCount: Int): Int = 2
-            override fun nextInt(until: Int): Int = 2
-        }
 
-        assertEquals(LaunchEasterEggType.JUST_AI, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = false, random = roll0))
-        assertEquals(LaunchEasterEggType.STAY_IN_CHARACTER, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = false, random = roll1))
-        assertEquals(LaunchEasterEggType.NONE, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = false, random = roll2))
+        assertEquals(LaunchEasterEggType.STAY_IN_CHARACTER, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = false, random = roll0))
+        assertEquals(LaunchEasterEggType.NONE, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = false, random = roll1))
         assertEquals(LaunchEasterEggType.JUST_AI, EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = true, random = roll1))
     }
 
@@ -185,5 +181,24 @@ class EasterEggLogicTest {
         assertEquals("pluma", resolved.personaId)
         assertEquals("Akane", resolved.displayName)
         assertEquals(0, resolved.messageCount)
+    }
+
+    @Test
+    fun `other AI names list contains all other personas and is empty when only one persona exists`() {
+        val yume = AiProfileEntity(id = "nexo", name = "Yume", tagline = "", personality = "", behaviorInstructions = "")
+        val kael = AiProfileEntity(id = "kael", name = "Kael", tagline = "", personality = "", behaviorInstructions = "")
+        val akane = AiProfileEntity(id = "pluma", name = "Akane", tagline = "", personality = "", behaviorInstructions = "")
+
+        val allProfiles = listOf(yume, kael, akane)
+        val otherNamesWhenYumeActive = allProfiles
+            .filter { it.id != yume.id }
+            .map { it.displayName() }
+        assertEquals(listOf("Kael", "Akane"), otherNamesWhenYumeActive)
+
+        val soloList = listOf(yume)
+        val otherNamesWhenSolo = soloList
+            .filter { it.id != yume.id }
+            .map { it.displayName() }
+        assertTrue(otherNamesWhenSolo.isEmpty())
     }
 }

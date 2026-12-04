@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -83,6 +84,7 @@ import com.example.R
 import com.example.data.local.AiMacroEntity
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.MacroCategory
+import com.example.data.local.RelationshipStatsLogic
 import com.example.macro.MacroPermissionHelper
 import com.example.ui.components.AssignMacroToChatsDialog
 import com.example.ui.components.CategoryManagerDialog
@@ -133,6 +135,7 @@ fun MacrosScreen(
     onAddCategory: (String) -> Unit,
     onRenameCategory: (String, String) -> Unit,
     onDeleteCategory: (String) -> Unit,
+    justCharacterEventEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -168,6 +171,14 @@ fun MacrosScreen(
     var testFeedback by remember { mutableStateOf<Pair<Long, String>?>(null) }
 
     val profilesById = remember(profiles) { profiles.associateBy { it.id } }
+    val obsessiveProfile = remember(profiles, justCharacterEventEnabled) {
+        profiles.firstOrNull {
+            RelationshipStatsLogic.isObsessiveLoveActive(
+                profile = it,
+                justCharacterEventEnabled = justCharacterEventEnabled
+            )
+        }
+    }
 
     val macroCountsByCategory = remember(allMacros, categories) {
         val map = mutableMapOf<String, Int>()
@@ -322,6 +333,40 @@ fun MacrosScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
         ) {
+            if (obsessiveProfile != null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = extended.obsessiveContainer,
+                    border = BorderStroke(1.2.dp, extended.obsessiveAccent.copy(alpha = 0.65f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("macros_obsessive_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Favorite,
+                            contentDescription = null,
+                            tint = extended.obsessiveAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.macros_obsessive_banner,
+                                obsessiveProfile.displayName()
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = extended.obsessiveOnContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
             val permColor = if (hasAllMacroPerms) extended.onlineDot else extended.warningAccent
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -626,6 +671,7 @@ fun MacrosScreen(
                             macro = macro,
                             profilesById = profilesById,
                             categories = categories,
+                            justCharacterEventEnabled = justCharacterEventEnabled,
                             isTesting = testingMacroId == macro.id,
                             testFeedback = if (testFeedback?.first == macro.id) testFeedback?.second else null,
                             onToggleEnabled = { enabled -> onToggleMacro(macro.id, enabled) },
@@ -744,6 +790,7 @@ private fun MacroManagerCard(
     macro: AiMacroEntity,
     profilesById: Map<String, AiProfileEntity>,
     categories: List<String>,
+    justCharacterEventEnabled: Boolean = true,
     isTesting: Boolean,
     testFeedback: String?,
     onToggleEnabled: (Boolean) -> Unit,
@@ -759,16 +806,34 @@ private fun MacroManagerCard(
 
     val assignedIds = remember(macro.assignedPersonaIds) { macro.parsedAssignedPersonaIds() }
     val ownerProfile = macro.personaId?.let { profilesById[it] }
+    val isObsessiveMacro = RelationshipStatsLogic.isObsessiveLoveActive(
+        profile = ownerProfile,
+        justCharacterEventEnabled = justCharacterEventEnabled
+    ) || (macro.isGlobal && assignedIds.any {
+        RelationshipStatsLogic.isObsessiveLoveActive(
+            profile = profilesById[it],
+            justCharacterEventEnabled = justCharacterEventEnabled
+        )
+    }) || (macro.isGlobal && assignedIds.isEmpty() && profilesById.values.any {
+        RelationshipStatsLogic.isObsessiveLoveActive(
+            profile = it,
+            justCharacterEventEnabled = justCharacterEventEnabled
+        )
+    })
 
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        color = if (isObsessiveMacro) {
+            extended.obsessiveContainer.copy(alpha = 0.38f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+        },
         border = BorderStroke(
-            1.dp,
-            if (macro.isEnabled) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
-            } else {
-                extended.subtleBorder.copy(alpha = 0.7f)
+            width = if (isObsessiveMacro) 1.3.dp else 1.dp,
+            color = when {
+                isObsessiveMacro -> extended.obsessiveAccent.copy(alpha = 0.65f)
+                macro.isEnabled -> MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                else -> extended.subtleBorder.copy(alpha = 0.7f)
             }
         ),
         modifier = Modifier
@@ -858,12 +923,47 @@ private fun MacroManagerCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.padding(start = 5.dp, end = 9.dp, top = 3.dp, bottom = 3.dp)
                         ) {
-                            PersonaAvatar(profile = ownerProfile, size = 18.dp)
+                            PersonaAvatar(
+                                profile = ownerProfile,
+                                size = 18.dp,
+                                isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+                                    profile = ownerProfile,
+                                    justCharacterEventEnabled = justCharacterEventEnabled
+                                )
+                            )
                             Text(
                                 text = ownerProfile.displayName(),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+
+                if (isObsessiveMacro) {
+                    Surface(
+                        shape = CircleShape,
+                        color = extended.obsessiveContainer,
+                        border = BorderStroke(0.8.dp, extended.obsessiveAccent.copy(alpha = 0.6f)),
+                        modifier = Modifier.testTag("macro_obsessive_badge_${macro.id}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = extended.obsessiveAccent,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.macros_obsessive_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = extended.obsessiveOnContainer
                             )
                         }
                     }
@@ -956,7 +1056,14 @@ private fun MacroManagerCard(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier.padding(start = 4.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
                             ) {
-                                PersonaAvatar(profile = p, size = 16.dp)
+                                PersonaAvatar(
+                                    profile = p,
+                                    size = 16.dp,
+                                    isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+                                        profile = p,
+                                        justCharacterEventEnabled = justCharacterEventEnabled
+                                    )
+                                )
                                 Text(
                                     text = p.displayName(),
                                     style = MaterialTheme.typography.labelSmall,

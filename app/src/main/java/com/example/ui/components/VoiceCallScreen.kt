@@ -41,8 +41,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
@@ -79,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.data.local.RelationshipStatsLogic
 import com.example.ui.theme.NexoThemeTokens
 import com.example.ui.viewmodel.ActiveCallState
 import com.example.ui.viewmodel.CallIntegrationMode
@@ -93,10 +96,15 @@ fun VoiceCallScreen(
     onReportFeedback: (String) -> Unit,
     onClearFeedback: () -> Unit,
     onEndCall: () -> Unit,
+    justCharacterEventEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val extended = NexoThemeTokens.colors
+    val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+        profile = callState.profile,
+        justCharacterEventEnabled = justCharacterEventEnabled
+    )
     var isSpeakerMuted by remember { mutableStateOf(false) }
     var typedFallback by remember { mutableStateOf("") }
     var elapsedSeconds by remember(callState.startedAtMillis) { mutableLongStateOf(0L) }
@@ -221,7 +229,11 @@ fun VoiceCallScreen(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        if (isObsessive) {
+                            extended.obsessiveContainer.copy(alpha = 0.72f)
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        },
                         MaterialTheme.colorScheme.background,
                         MaterialTheme.colorScheme.surface
                     )
@@ -314,7 +326,7 @@ fun VoiceCallScreen(
                                 .scale(pulseScale)
                                 .clip(CircleShape)
                                 .background(
-                                    MaterialTheme.colorScheme.primary.copy(
+                                    (if (isObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.primary).copy(
                                         alpha = if (isListening) 0.24f else 0.16f
                                     )
                                 )
@@ -323,8 +335,37 @@ fun VoiceCallScreen(
                     PersonaAvatar(
                         profile = callState.profile,
                         size = 108.dp,
-                        showOnlineDot = true
+                        showOnlineDot = true,
+                        isObsessive = isObsessive
                     )
+                }
+
+                if (isObsessive) {
+                    Surface(
+                        shape = CircleShape,
+                        color = extended.obsessiveContainer,
+                        border = BorderStroke(1.dp, extended.obsessiveAccent.copy(alpha = 0.55f)),
+                        modifier = Modifier.testTag("call_obsessive_badge")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Favorite,
+                                contentDescription = null,
+                                tint = extended.obsessiveAccent,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.call_obsessive_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = extended.obsessiveOnContainer
+                            )
+                        }
+                    }
                 }
 
                 Text(
@@ -343,7 +384,7 @@ fun VoiceCallScreen(
                     Icon(
                         imageVector = Icons.Rounded.GraphicEq,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (isObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
@@ -363,18 +404,28 @@ fun VoiceCallScreen(
                         CircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.primary
+                            color = if (isObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.primary
                         )
                     }
                     Text(
                         text = statusText,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (isListening || isSpeaking) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        color = when {
+                            isObsessive && (isListening || isSpeaking) -> extended.obsessiveAccent
+                            isListening || isSpeaking -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         textAlign = TextAlign.Center
+                    )
+                }
+
+                if (isObsessive) {
+                    Text(
+                        text = stringResource(R.string.call_obsessive_note),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = extended.obsessiveAccent,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("call_obsessive_note")
                     )
                 }
 

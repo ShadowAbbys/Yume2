@@ -22,6 +22,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.rememberScrollState
@@ -112,6 +114,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -231,6 +234,8 @@ fun ChatScreen(
     var showOfflineStorageDialog by remember { mutableStateOf(false) }
     var showClearChatConfirm by remember { mutableStateOf(false) }
     var showDeleteChatConfirm by remember { mutableStateOf(false) }
+    var showObsessiveDeleteBlock by remember { mutableStateOf(false) }
+    var hasInitialScrolled by remember(conversation?.id) { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -332,6 +337,7 @@ fun ChatScreen(
         if (targetScrollMessageId != null && displayedMessages.isNotEmpty()) {
             val idx = displayedMessages.indexOfFirst { it.id == targetScrollMessageId }
             if (idx >= 0) {
+                hasInitialScrolled = true
                 listState.animateScrollToItem(idx)
                 highlightedMessageId = targetScrollMessageId
                 onTargetMessageConsumed()
@@ -341,11 +347,26 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(displayedMessages.size, isSending) {
-        if (targetScrollMessageId == null && inChatQuery.isBlank()) {
+    LaunchedEffect(conversation?.id, displayedMessages.size, isSending, inChatQuery) {
+        if (targetScrollMessageId == null && inChatQuery.isBlank() &&
+            (hasInitialScrolled || highlightedMessageId == null)
+        ) {
             val totalItems = displayedMessages.size + if (isSending) 1 else 0
             if (totalItems > 0) {
-                listState.animateScrollToItem(totalItems - 1)
+                withFrameNanos {}
+                if (!hasInitialScrolled) {
+                    listState.scrollToItem(totalItems - 1)
+                    withFrameNanos {}
+                    if (listState.canScrollForward) {
+                        listState.scrollBy(100_000f)
+                    }
+                    hasInitialScrolled = true
+                } else {
+                    listState.animateScrollToItem(totalItems - 1)
+                    if (listState.canScrollForward) {
+                        listState.animateScrollBy(10_000f)
+                    }
+                }
             }
         }
     }
@@ -394,6 +415,13 @@ fun ChatScreen(
             ?: stringResource(R.string.chat_empty_greeting)
     }
     val personaId = conversation?.personaId ?: activeProfile?.id ?: "nexo"
+    val activeStatsProfile = activeProfile ?: profilesById[personaId]
+    val isObsessiveLove = !isGroup &&
+        conversation?.isVisualNovel != true &&
+        RelationshipStatsLogic.isObsessiveLoveActive(
+            profile = activeStatsProfile,
+            justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
+        )
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -455,7 +483,8 @@ fun ChatScreen(
                                 profile = activeProfile,
                                 fallbackPersonaId = personaId,
                                 size = 40.dp,
-                                showOnlineDot = true
+                                showOnlineDot = true,
+                                isObsessive = isObsessiveLove
                             )
                         }
 
@@ -480,6 +509,8 @@ fun ChatScreen(
                                             groupParticipants.size
                                         )
                                     }
+                                    isObsessiveLove ->
+                                        stringResource(R.string.chat_obsessive_online_status)
                                     apiConfig.isOfflineNano ->
                                         stringResource(R.string.nano_chat_subtitle)
                                     apiConfig.hasApiKey ->
@@ -487,10 +518,10 @@ fun ChatScreen(
                                     else -> stringResource(R.string.api_key_missing)
                                 },
                                 style = MaterialTheme.typography.labelMedium,
-                                color = if (isSending) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                color = when {
+                                    isSending -> MaterialTheme.colorScheme.primary
+                                    isObsessiveLove -> extended.obsessiveAccent
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -702,7 +733,11 @@ fun ChatScreen(
                                 },
                                 onClick = {
                                     menuExpanded = false
-                                    showDeleteChatConfirm = true
+                                    if (isObsessiveLove) {
+                                        showObsessiveDeleteBlock = true
+                                    } else {
+                                        showDeleteChatConfirm = true
+                                    }
                                 },
                                 modifier = Modifier.testTag("chat_menu_delete_chat")
                             )
@@ -845,7 +880,9 @@ fun ChatScreen(
                     (activeStatsSnapshot.hasReachedEternalDevotion || activeStatsSnapshot.hasSurpassed100)
                 ) {
                     val isHighMilestone = activeStatsSnapshot.hasReachedEternalDevotion
+                    val isObsessiveMilestone = activeStatsSnapshot.hasReached500 && apiConfig.justCharacterEventEnabled
                     val bannerText = when {
+                        isObsessiveMilestone -> stringResource(R.string.chat_milestone_500_obsessive_banner, aiDisplayName)
                         activeStatsSnapshot.hasReached500 -> stringResource(R.string.chat_milestone_500_banner, aiDisplayName)
                         activeStatsSnapshot.hasReached400 -> stringResource(R.string.chat_milestone_400_banner, aiDisplayName)
                         activeStatsSnapshot.hasReached300 -> stringResource(R.string.chat_milestone_300_banner, aiDisplayName)
@@ -857,6 +894,7 @@ fun ChatScreen(
                         )
                     }
                     val bannerColor = when {
+                        isObsessiveMilestone -> extended.obsessiveContainer
                         activeStatsSnapshot.hasReached500 -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f)
                         activeStatsSnapshot.hasReached400 -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
                         activeStatsSnapshot.hasReached300 -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
@@ -864,12 +902,14 @@ fun ChatScreen(
                         else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
                     }
                     val bannerTint = when {
+                        isObsessiveMilestone -> extended.obsessiveAccent
                         activeStatsSnapshot.hasReached500 -> MaterialTheme.colorScheme.tertiary
                         activeStatsSnapshot.hasReached400 || isHighMilestone -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.secondary
                     }
                     val bannerIcon = if (isHighMilestone) Icons.Rounded.Favorite else Icons.Rounded.AutoAwesome
                     val testTag = when {
+                        isObsessiveMilestone -> "chat_milestone_500_obsessive_strip"
                         activeStatsSnapshot.hasReached500 -> "chat_milestone_500_strip"
                         activeStatsSnapshot.hasReached400 -> "chat_milestone_400_strip"
                         activeStatsSnapshot.hasReached300 -> "chat_milestone_300_strip"
@@ -884,6 +924,17 @@ fun ChatScreen(
                             .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(bannerColor)
+                            .then(
+                                if (isObsessiveMilestone) {
+                                    Modifier.border(
+                                        width = 1.dp,
+                                        color = extended.obsessiveAccent.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { showStatsSheet = true }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                             .testTag(testTag)
@@ -898,7 +949,7 @@ fun ChatScreen(
                             text = bannerText,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = if (isObsessiveMilestone) extended.obsessiveOnContainer else MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -1110,13 +1161,34 @@ fun ChatScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(24.dp))
                                 .background(extended.searchPillBg)
+                                .then(
+                                    if (isObsessiveLove) {
+                                        Modifier.border(
+                                            width = 1.2.dp,
+                                            color = extended.obsessiveAccent.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(24.dp)
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .padding(horizontal = 18.dp, vertical = 12.dp)
                         ) {
                             if (draftText.isEmpty()) {
                                 Text(
-                                    text = stringResource(R.string.message_placeholder),
+                                    text = stringResource(
+                                        if (isObsessiveLove) {
+                                            R.string.chat_obsessive_composer_hint
+                                        } else {
+                                            R.string.message_placeholder
+                                        }
+                                    ),
                                     style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (isObsessiveLove) {
+                                        extended.obsessiveAccent.copy(alpha = 0.85f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
                                 )
                             }
                             BasicTextField(
@@ -1256,7 +1328,8 @@ fun ChatScreen(
                                 profile = activeProfile,
                                 fallbackPersonaId = personaId,
                                 size = 76.dp,
-                                showOnlineDot = true
+                                showOnlineDot = true,
+                                isObsessive = isObsessiveLove
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
@@ -1401,6 +1474,12 @@ fun ChatScreen(
                                 }
                                 val ttsKey = "tts_msg_${msg.id}"
                                 val isThisMessageSpeaking = speakingMessageKey == ttsKey
+                                val isObsessiveBubble = !isGroup &&
+                                    conversation?.isVisualNovel != true &&
+                                    RelationshipStatsLogic.isObsessiveLoveActive(
+                                        profile = senderProfile,
+                                        justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
+                                    )
                                 IncomingMessengerBubble(
                                     message = msg,
                                     activeProfile = senderProfile,
@@ -1409,6 +1488,7 @@ fun ChatScreen(
                                     sameAsPrev = sameAsPrev,
                                     sameAsNext = sameAsNext,
                                     showAvatar = !sameAsNext && (!isSending || isGroup),
+                                    isObsessive = isObsessiveBubble,
                                     isSelected = selectedMessageId == msg.id,
                                     isHighlighted = isHighlighted,
                                     hasMessagesAfter = hasMessagesAfter,
@@ -1474,7 +1554,8 @@ fun ChatScreen(
                             Spacer(modifier = Modifier.height(10.dp))
                             TypingIndicatorBubble(
                                 activeProfile = typingProfile,
-                                fallbackPersonaId = typingPersonaId ?: personaId
+                                fallbackPersonaId = typingPersonaId ?: personaId,
+                                isObsessive = !isGroup && isObsessiveLove
                             )
                         }
                     }
@@ -1529,6 +1610,7 @@ fun ChatScreen(
                 containerHeightPx = constraints.maxHeight.toFloat(),
                 topPaddingPx = topInsetPx,
                 bottomPaddingPx = bottomInsetPx,
+                justCharacterEventEnabled = apiConfig.justCharacterEventEnabled,
                 onClick = { showStatsSheet = true }
             )
         }
@@ -1543,6 +1625,7 @@ fun ChatScreen(
         RelationshipStatsSheet(
             profiles = statsProfiles,
             initialPersonaId = personaId,
+            justCharacterEventEnabled = apiConfig.justCharacterEventEnabled,
             onResetStats = onResetRelationshipStats,
             onDismiss = { showStatsSheet = false }
         )
@@ -1723,6 +1806,40 @@ fun ChatScreen(
             dismissButton = {
                 TextButton(onClick = { showDeleteChatConfirm = false }) {
                     Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showObsessiveDeleteBlock) {
+        AlertDialog(
+            onDismissRequest = { showObsessiveDeleteBlock = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = null,
+                    tint = extended.obsessiveAccent
+                )
+            },
+            title = {
+                Text(
+                    text = stringResource(R.string.obsessive_block_delete_chat_title, aiDisplayName),
+                    color = extended.obsessiveOnContainer
+                )
+            },
+            text = {
+                Text(stringResource(R.string.obsessive_block_delete_chat_body, aiDisplayName))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showObsessiveDeleteBlock = false },
+                    modifier = Modifier.testTag("dismiss_obsessive_delete_chat_from_screen_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.obsessive_block_cta),
+                        color = extended.obsessiveAccent,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         )
@@ -2029,6 +2146,7 @@ private fun IncomingMessengerBubble(
     sameAsPrev: Boolean,
     sameAsNext: Boolean,
     showAvatar: Boolean,
+    isObsessive: Boolean = false,
     isSelected: Boolean,
     isHighlighted: Boolean,
     hasMessagesAfter: Boolean,
@@ -2079,7 +2197,8 @@ private fun IncomingMessengerBubble(
                     profile = activeProfile,
                     fallbackPersonaId = fallbackPersonaId,
                     size = 28.dp,
-                    showOnlineDot = false
+                    showOnlineDot = false,
+                    isObsessive = isObsessive
                 )
             } else {
                 Spacer(modifier = Modifier.width(28.dp))
@@ -2095,7 +2214,13 @@ private fun IncomingMessengerBubble(
                         if (isHighlighted || isSpeakingTts) {
                             Modifier.border(
                                 width = if (isHighlighted) 2.dp else 1.4.dp,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = if (isObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.primary,
+                                shape = shape
+                            )
+                        } else if (isObsessive) {
+                            Modifier.border(
+                                width = 0.9.dp,
+                                color = extended.obsessiveAccent.copy(alpha = 0.45f),
                                 shape = shape
                             )
                         } else if (!extended.chatWallpaperPath.isNullOrBlank() || extended.chatBubbleOpacity < 0.99f) {
@@ -2292,7 +2417,8 @@ private fun ErrorMessengerBubble(
 @Composable
 private fun TypingIndicatorBubble(
     activeProfile: AiProfileEntity?,
-    fallbackPersonaId: String
+    fallbackPersonaId: String,
+    isObsessive: Boolean = false
 ) {
     val extended = NexoThemeTokens.colors
     val infiniteTransition = rememberInfiniteTransition(label = "typing")
@@ -2312,7 +2438,8 @@ private fun TypingIndicatorBubble(
             profile = activeProfile,
             fallbackPersonaId = fallbackPersonaId,
             size = 28.dp,
-            showOnlineDot = false
+            showOnlineDot = false,
+            isObsessive = isObsessive
         )
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2322,7 +2449,11 @@ private fun TypingIndicatorBubble(
                 .background(extended.bubbleIncoming)
                 .border(
                     width = 1.dp,
-                    color = extended.subtleBorder.copy(alpha = 0.45f),
+                    color = if (isObsessive) {
+                        extended.obsessiveAccent.copy(alpha = 0.5f)
+                    } else {
+                        extended.subtleBorder.copy(alpha = 0.45f)
+                    },
                     shape = bubbleShape
                 )
                 .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -2352,7 +2483,7 @@ private fun TypingIndicatorBubble(
                         .alpha(dotAlpha)
                         .size(7.5.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
+                        .background(if (isObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.primary)
                 )
             }
         }

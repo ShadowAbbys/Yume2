@@ -44,7 +44,10 @@ data class NexoExtendedColors(
     val chatBubbleOpacity: Float = 1.0f,
     val chatTextScale: Float = 1.0f,
     val customOutgoingBubbleColor: Color? = null,
-    val customIncomingBubbleColor: Color? = null
+    val customIncomingBubbleColor: Color? = null,
+    val obsessiveAccent: Color = ObsessiveCrimson,
+    val obsessiveContainer: Color = ObsessiveSurfaceLight,
+    val obsessiveOnContainer: Color = ObsessiveCrimson
 )
 
 val LocalNexoColors = staticCompositionLocalOf {
@@ -177,7 +180,10 @@ private fun buildExtendedColors(
         chatBubbleOpacity = chatBubbleOpacity.coerceIn(0.45f, 1f),
         chatTextScale = chatTextScale.coerceIn(0.85f, 1.30f),
         customOutgoingBubbleColor = customOutgoing,
-        customIncomingBubbleColor = customIncoming
+        customIncomingBubbleColor = customIncoming,
+        obsessiveAccent = if (isDark) ObsessiveCrimsonDark else ObsessiveCrimson,
+        obsessiveContainer = if (isDark) ObsessiveSurfaceDark else ObsessiveSurfaceLight,
+        obsessiveOnContainer = if (isDark) ObsessiveSurfaceLight else ObsessiveCrimson
     )
 }
 

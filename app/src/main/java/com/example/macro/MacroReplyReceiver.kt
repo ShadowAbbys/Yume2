@@ -24,9 +24,14 @@ class MacroReplyReceiver : BroadcastReceiver() {
         val macroId = intent.getLongExtra(EXTRA_MACRO_ID, -1L)
         val personaId = intent.getStringExtra(EXTRA_PERSONA_ID) ?: return
         val replyTurn = intent.getIntExtra(EXTRA_REPLY_TURN, 0)
+        val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, -1)
         if (macroId <= 0L) return
 
         val appContext = context.applicationContext
+        if (notificationId > 0) {
+            androidx.core.app.NotificationManagerCompat.from(appContext).cancel(notificationId)
+        }
+
         val pendingResult = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
@@ -51,5 +56,6 @@ class MacroReplyReceiver : BroadcastReceiver() {
         const val EXTRA_MACRO_ID = "extra_macro_id"
         const val EXTRA_PERSONA_ID = "extra_persona_id"
         const val EXTRA_REPLY_TURN = "extra_reply_turn"
+        const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
     }
 }

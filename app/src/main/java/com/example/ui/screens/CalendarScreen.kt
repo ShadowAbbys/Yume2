@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,6 +78,7 @@ import com.example.data.local.AiProfileEntity
 import com.example.data.local.CalendarEventAuthor
 import com.example.data.local.CalendarEventEntity
 import com.example.data.local.RelationshipStage
+import com.example.data.local.RelationshipStatsLogic
 import com.example.data.preferences.ApiConfig
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.components.UserAvatar
@@ -270,6 +272,10 @@ private fun CalendarPersonaSelectorView(
             modifier = Modifier.fillMaxSize()
         ) {
             items(profiles, key = { it.id }) { profile ->
+                val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+                    profile = profile,
+                    justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
+                )
                 val personaEvents = eventsByPersona[profile.id].orEmpty()
                 val latestEvent = personaEvents.firstOrNull()
                 val countLabel = when (personaEvents.size) {
@@ -280,12 +286,20 @@ private fun CalendarPersonaSelectorView(
 
                 Surface(
                     shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    color = if (isObsessive) {
+                        extended.obsessiveContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(
-                            width = 1.dp,
-                            color = extended.subtleBorder.copy(alpha = 0.85f),
+                            width = if (isObsessive) 1.3.dp else 1.dp,
+                            color = if (isObsessive) {
+                                extended.obsessiveAccent.copy(alpha = 0.65f)
+                            } else {
+                                extended.subtleBorder.copy(alpha = 0.85f)
+                            },
                             shape = RoundedCornerShape(22.dp)
                         )
                         .clip(RoundedCornerShape(22.dp))
@@ -312,7 +326,8 @@ private fun CalendarPersonaSelectorView(
                                 PersonaAvatar(
                                     profile = profile,
                                     size = 44.dp,
-                                    showOnlineDot = false
+                                    showOnlineDot = false,
+                                    isObsessive = isObsessive
                                 )
                                 Box(
                                     modifier = Modifier
@@ -347,16 +362,42 @@ private fun CalendarPersonaSelectorView(
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onBackground,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 Surface(
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                    color = if (isObsessive) {
+                                        extended.obsessiveContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                    }
                                 ) {
                                     Text(
                                         text = relationshipLabel(profile.relationshipStage),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        color = if (isObsessive) {
+                                            extended.obsessiveOnContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        },
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+
+                            if (isObsessive) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = extended.obsessiveContainer,
+                                    border = BorderStroke(0.8.dp, extended.obsessiveAccent.copy(alpha = 0.6f)),
+                                    modifier = Modifier.testTag("calendar_obsessive_badge_${profile.id}")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.calendar_obsessive_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = extended.obsessiveOnContainer,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
                                 }
@@ -365,7 +406,7 @@ private fun CalendarPersonaSelectorView(
                             Text(
                                 text = countLabel,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (isObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.primary
                             )
 
                             if (latestEvent != null) {
@@ -425,6 +466,10 @@ private fun AiCalendarDetailView(
     modifier: Modifier = Modifier
 ) {
     val extended = NexoThemeTokens.colors
+    val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+        profile = profile,
+        justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
+    )
     val todayKey = remember { CalendarDateUtils.todayKey() }
     val initialYm = remember { CalendarDateUtils.currentYearMonth() }
 
@@ -507,14 +552,22 @@ private fun AiCalendarDetailView(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    if (isObsessive) {
+                                        extended.obsessiveContainer.copy(alpha = 0.78f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                    },
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                 )
                             )
                         )
                         .border(
-                            width = 1.dp,
-                            color = extended.subtleBorder.copy(alpha = 0.8f),
+                            width = if (isObsessive) 1.3.dp else 1.dp,
+                            color = if (isObsessive) {
+                                extended.obsessiveAccent.copy(alpha = 0.65f)
+                            } else {
+                                extended.subtleBorder.copy(alpha = 0.8f)
+                            },
                             shape = RoundedCornerShape(24.dp)
                         )
                 ) {
@@ -533,7 +586,11 @@ private fun AiCalendarDetailView(
                             modifier = Modifier
                                 .border(
                                     width = 1.dp,
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.3f),
+                                    color = if (isObsessive) {
+                                        extended.obsessiveAccent.copy(alpha = 0.55f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                                    },
                                     shape = CircleShape
                                 )
                                 .clip(CircleShape)
@@ -575,14 +632,19 @@ private fun AiCalendarDetailView(
                                         .clip(CircleShape)
                                         .border(
                                             width = 2.5.dp,
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                            color = if (isObsessive) {
+                                                extended.obsessiveAccent
+                                            } else {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                            },
                                             shape = CircleShape
                                         )
                                 ) {
                                     PersonaAvatar(
                                         profile = profile,
                                         size = 76.dp,
-                                        showOnlineDot = false
+                                        showOnlineDot = false,
+                                        isObsessive = isObsessive
                                     )
                                 }
                                 Text(
@@ -630,6 +692,30 @@ private fun AiCalendarDetailView(
                                     textAlign = TextAlign.Center
                                 )
                             }
+                        }
+
+                        if (isObsessive) {
+                            Surface(
+                                shape = CircleShape,
+                                color = extended.obsessiveContainer,
+                                border = BorderStroke(1.dp, extended.obsessiveAccent.copy(alpha = 0.65f)),
+                                modifier = Modifier.testTag("calendar_obsessive_badge_${profile.id}")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.calendar_obsessive_badge),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = extended.obsessiveOnContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                )
+                            }
+                            Text(
+                                text = stringResource(R.string.calendar_obsessive_hero_note),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extended.obsessiveOnContainer,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("calendar_obsessive_hero_note")
+                            )
                         }
                     }
                 }

@@ -166,6 +166,8 @@ data class ApiConfig(
     val customMacroCategories: List<String> = emptyList(),
     val isDeveloperMode: Boolean = false,
     val forceJustAiOnLaunch: Boolean = false,
+    val justCharacterEventEnabled: Boolean = true,
+    val justCharacterTakeoverTriggered: Boolean = false,
     val lastUsernameChangedAt: Long = 0L,
     val unlockedAchievements: List<String> = emptyList(),
     val deliveredMilestonePromptKeys: Set<String> = emptySet(),
@@ -240,6 +242,8 @@ class ApiConfigStore(private val context: Context) {
         val CUSTOM_MACRO_CATEGORIES = stringPreferencesKey("custom_macro_categories")
         val IS_DEVELOPER_MODE = booleanPreferencesKey("is_developer_mode")
         val FORCE_JUST_AI_ON_LAUNCH = booleanPreferencesKey("force_just_ai_on_launch")
+        val JUST_CHARACTER_EVENT_ENABLED = booleanPreferencesKey("just_character_event_enabled")
+        val JUST_CHARACTER_TAKEOVER_TRIGGERED = booleanPreferencesKey("just_character_takeover_triggered")
         val LAST_USERNAME_CHANGED_AT = longPreferencesKey("last_username_changed_at")
         val UNLOCKED_ACHIEVEMENTS = stringPreferencesKey("unlocked_achievements")
         val DELIVERED_MILESTONE_PROMPT_KEYS = stringPreferencesKey("delivered_milestone_prompt_keys")
@@ -348,6 +352,8 @@ class ApiConfigStore(private val context: Context) {
             customMacroCategories = decodeStringList(prefs[Keys.CUSTOM_MACRO_CATEGORIES]),
             isDeveloperMode = prefs[Keys.IS_DEVELOPER_MODE] ?: false,
             forceJustAiOnLaunch = prefs[Keys.FORCE_JUST_AI_ON_LAUNCH] ?: false,
+            justCharacterEventEnabled = prefs[Keys.JUST_CHARACTER_EVENT_ENABLED] ?: true,
+            justCharacterTakeoverTriggered = prefs[Keys.JUST_CHARACTER_TAKEOVER_TRIGGERED] ?: false,
             lastUsernameChangedAt = prefs[Keys.LAST_USERNAME_CHANGED_AT] ?: 0L,
             unlockedAchievements = com.example.data.local.ProfileAchievements.normalizeIds(
                 decodeStringList(prefs[Keys.UNLOCKED_ACHIEVEMENTS])
@@ -621,6 +627,32 @@ class ApiConfigStore(private val context: Context) {
         }
     }
 
+    suspend fun setJustCharacterEventEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.JUST_CHARACTER_EVENT_ENABLED] = enabled
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setJustCharacterTakeoverTriggered(triggered: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.JUST_CHARACTER_TAKEOVER_TRIGGERED] = triggered
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun resetJustCharacterTakeover() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.JUST_CHARACTER_TAKEOVER_TRIGGERED] = false
+            val current = decodeStringList(prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS])
+            val filtered = current.filterNot { it.endsWith(":just_takeover_500") }
+            if (filtered.size != current.size) {
+                prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS] = encodeStringList(filtered)
+            }
+            prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+        }
+    }
+
     suspend fun saveUserVirtualHomeSprite(
         fullBodyPhotoPath: String?,
         spritePath: String?,
@@ -845,6 +877,26 @@ class ApiConfigStore(private val context: Context) {
                 prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
             }
         }
+    }
+
+    suspend fun markMilestonePromptKey(key: String) {
+        val cleanKey = key.trim()
+        if (cleanKey.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = decodeStringList(prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS])
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .toMutableSet()
+            if (current.add(cleanKey)) {
+                prefs[Keys.DELIVERED_MILESTONE_PROMPT_KEYS] = encodeStringList(current.toList())
+                prefs[Keys.CONFIG_CLIENT_UPDATED_AT] = System.currentTimeMillis()
+            }
+        }
+    }
+
+    suspend fun isMilestonePromptKeyDelivered(key: String): Boolean {
+        val config = configFlow.first()
+        return key.trim() in config.deliveredMilestonePromptKeys
     }
 
     suspend fun clearMilestonePromptsForPersona(personaId: String) {

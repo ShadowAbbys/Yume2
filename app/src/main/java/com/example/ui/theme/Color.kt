@@ -11,6 +11,10 @@ val OnlineGreen = Color(0xFF31A24C)
 val WarningAmber = Color(0xFFF59E0B)
 val ErrorRed = Color(0xFFE53935)
 val ErrorRedDark = Color(0xFFFF6B6B)
+val ObsessiveCrimson = Color(0xFFBE123C)
+val ObsessiveCrimsonDark = Color(0xFFFB7185)
+val ObsessiveSurfaceLight = Color(0xFFFFE4EA)
+val ObsessiveSurfaceDark = Color(0xFF3A0D1B)
 
 // Light Surface Palette
 val LightBackground = Color(0xFFFFFFFF)

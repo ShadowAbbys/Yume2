@@ -128,6 +128,13 @@ fun ForumForwardAiSheet(
             val localSources = conversations.mapNotNull { conv ->
                 val convMessages = allMessages[conv.id].orEmpty()
                 if (convMessages.isEmpty()) return@mapNotNull null
+                val mainProfile = profiles[conv.personaId]
+                val resolvedChatTitle = if (!conv.isGroup && !conv.isVisualNovel) {
+                    mainProfile?.displayName()?.takeIf { it.isNotBlank() }
+                        ?: conv.personaName.ifBlank { conv.title.ifBlank { "Chat IA" } }
+                } else {
+                    conv.title.ifBlank { mainProfile?.displayName() ?: conv.personaName.ifBlank { "Chat IA" } }
+                }
                 val mappedMessages = convMessages
                     .sortedWith(compareByDescending<com.example.data.local.MessageEntity> { it.timestamp }.thenByDescending { it.id })
                     .map { msg ->
@@ -136,7 +143,7 @@ fun ForumForwardAiSheet(
                         ForwardableAiMessage(
                             id = "local_${msg.id}",
                             chatKey = "local_${conv.id}",
-                            chatTitle = conv.title.ifBlank { profile?.displayName() ?: conv.personaName },
+                            chatTitle = resolvedChatTitle,
                             personaId = pid,
                             personaName = profile?.displayName()
                                 ?: conv.personaName.ifBlank { "IA" },
@@ -146,8 +153,7 @@ fun ForumForwardAiSheet(
                             timestamp = msg.timestamp
                         )
                     }
-                val mainProfile = profiles[conv.personaId]
-                val title = conv.title.ifBlank { mainProfile?.displayName() ?: conv.personaName.ifBlank { "Chat IA" } }
+                val title = resolvedChatTitle
                 val latestPreview = mappedMessages.firstOrNull()?.content.orEmpty()
                 val subtitlePrefix = if (conv.isGroup) "Grupo • " else ""
                 ForwardableChatSource(

@@ -115,6 +115,7 @@ import com.example.ui.components.BetaWelcomeDialog
 import com.example.ui.components.CreateGroupSheet
 import com.example.ui.components.DeveloperConsolePasswordDialog
 import com.example.ui.components.JustAiEasterEggDialog
+import com.example.ui.components.JustCharacter2EasterEggDialog
 import com.example.ui.components.MacroPermissionsDialog
 import com.example.ui.components.MandatoryAuthGate
 import com.example.ui.components.OfflineCompatibilityDialog
@@ -133,6 +134,7 @@ import com.example.ui.screens.ForumScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.InboxScreen
 import com.example.ui.screens.MacrosScreen
+import com.example.ui.screens.MinigamesScreen
 import com.example.ui.screens.SharedChatScreen
 import com.example.ui.screens.UserProfileScreen
 import com.example.ui.screens.VisualNovelScreen
@@ -147,6 +149,7 @@ object Routes {
     const val SHARED_CHAT_PATTERN = "shared_chat/{chatId}"
     const val DIARIES = "diaries"
     const val MACROS = "macros"
+    const val MINIGAMES = "minigames"
     fun chat(conversationId: Long) = "chat/$conversationId"
     fun sharedChat(chatId: String) = "shared_chat/$chatId"
 }
@@ -307,6 +310,7 @@ private fun NexoApp(
     val socialNotifications by viewModel.socialNotifications.collectAsStateWithLifecycle()
     val unreadSocialNotificationsCount by viewModel.unreadSocialNotificationsCount.collectAsStateWithLifecycle()
     val justAiEasterEgg by viewModel.justAiEasterEgg.collectAsStateWithLifecycle()
+    val justCharacterTwoEasterEgg by viewModel.justCharacterTwoEasterEgg.collectAsStateWithLifecycle()
     val stayInCharacterEasterEgg by viewModel.stayInCharacterEasterEgg.collectAsStateWithLifecycle()
     val mostUsedAiInfo by viewModel.mostUsedAiInfo.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -331,6 +335,7 @@ private fun NexoApp(
     var forumNotificationsTrigger by remember { mutableIntStateOf(0) }
     var isDiariesOpenInExpanded by rememberSaveable { mutableStateOf(false) }
     var isMacrosOpenInExpanded by rememberSaveable { mutableStateOf(false) }
+    var isMinigamesOpenInExpanded by rememberSaveable { mutableStateOf(false) }
     var devConsolePasswordTarget by remember { mutableStateOf<Pair<List<AiProfileEntity>, String?>?>(null) }
     var unlockedDevConsoleTarget by remember { mutableStateOf<Pair<List<AiProfileEntity>, String?>?>(null) }
     val navController = rememberNavController()
@@ -345,7 +350,13 @@ private fun NexoApp(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> viewModel.onUserSessionActive()
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.onUserSessionActive()
+                    viewModel.syncMacroMonitorService()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    viewModel.syncMacroMonitorService()
+                }
                 Lifecycle.Event.ON_STOP -> viewModel.flushCloudBackupOnBackground()
                 else -> Unit
             }
@@ -432,27 +443,38 @@ private fun NexoApp(
                     onOpenConversation = { convId, msgId ->
                         isDiariesOpenInExpanded = false
                         isMacrosOpenInExpanded = false
+                        isMinigamesOpenInExpanded = false
                         viewModel.selectSharedChat(null)
                         viewModel.selectConversation(convId, msgId)
                     },
                     onOpenFriendChat = { friend ->
                         isDiariesOpenInExpanded = false
                         isMacrosOpenInExpanded = false
+                        isMinigamesOpenInExpanded = false
                         viewModel.openOrCreateFriendChat(friend)
                     },
                     onOpenSharedChat = { chatId ->
                         isDiariesOpenInExpanded = false
                         isMacrosOpenInExpanded = false
+                        isMinigamesOpenInExpanded = false
                         viewModel.selectSharedChat(chatId)
                     },
                     onStartNewChat = { profile ->
                         isDiariesOpenInExpanded = false
                         isMacrosOpenInExpanded = false
+                        isMinigamesOpenInExpanded = false
                         viewModel.selectSharedChat(null)
                         viewModel.startNewConversation(profile)
                     },
                     onCreateGroupClick = viewModel::openGroupCreator,
                     onOpenNovelsClick = viewModel::openNovelPicker,
+                    onOpenMinigamesClick = {
+                        viewModel.selectConversation(null)
+                        viewModel.selectSharedChat(null)
+                        isMacrosOpenInExpanded = false
+                        isDiariesOpenInExpanded = false
+                        isMinigamesOpenInExpanded = true
+                    },
                     onOpenUserProfile = {
                         returnToSettingsAfterProfile = false
                         viewModel.openUserProfileScreen()
@@ -471,6 +493,7 @@ private fun NexoApp(
                         viewModel.selectConversation(null)
                         viewModel.selectSharedChat(null)
                         isMacrosOpenInExpanded = false
+                        isMinigamesOpenInExpanded = false
                         isDiariesOpenInExpanded = true
                     },
                     modifier = Modifier
@@ -485,7 +508,18 @@ private fun NexoApp(
                         .background(extended.subtleBorder)
                 )
 
-                if (isMacrosOpenInExpanded) {
+                if (isMinigamesOpenInExpanded) {
+                    MinigamesScreen(
+                        aiProfiles = aiProfiles,
+                        justCharacterEventEnabled = apiConfig.justCharacterEventEnabled,
+                        showBackButton = true,
+                        onBackClick = { isMinigamesOpenInExpanded = false },
+                        onRecordMinigamePlayed = viewModel::recordMinigamePlayed,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                } else if (isMacrosOpenInExpanded) {
                     MacrosScreen(
                         allMacros = allMacros,
                         profiles = aiProfiles,
@@ -507,6 +541,7 @@ private fun NexoApp(
                         onAddCategory = viewModel::addMacroCategory,
                         onRenameCategory = viewModel::renameMacroCategory,
                         onDeleteCategory = viewModel::deleteMacroCategory,
+                        justCharacterEventEnabled = apiConfig.justCharacterEventEnabled,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -539,6 +574,7 @@ private fun NexoApp(
                             val first = aiProfiles.firstOrNull() ?: DefaultAiProfiles.defaults.first()
                             viewModel.startNewConversation(first)
                         },
+                        justCharacterEventEnabled = apiConfig.justCharacterEventEnabled,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
@@ -751,6 +787,7 @@ private fun NexoApp(
                             onTestMacro = viewModel::testMacroTrigger,
                             onOpenGlobalMacrosManager = {
                                 isDiariesOpenInExpanded = false
+                                isMinigamesOpenInExpanded = false
                                 isMacrosOpenInExpanded = true
                             },
                             onChangeOfflineStorageMode = viewModel::setOfflineChatStorageMode,
@@ -852,6 +889,11 @@ private fun NexoApp(
                         },
                         onCreateGroupClick = viewModel::openGroupCreator,
                         onOpenNovelsClick = viewModel::openNovelPicker,
+                        onOpenMinigamesClick = {
+                            navController.navigate(Routes.MINIGAMES) {
+                                launchSingleTop = true
+                            }
+                        },
                         onOpenUserProfile = {
                             returnToSettingsAfterProfile = false
                             viewModel.openUserProfileScreen()
@@ -1147,7 +1189,8 @@ private fun NexoApp(
                                     popUpTo(Routes.HOME)
                                 }
                             }
-                        }
+                        },
+                        justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
                     )
                 }
 
@@ -1186,7 +1229,32 @@ private fun NexoApp(
                         onPromoteMacroToGlobal = viewModel::promoteMacroToGlobal,
                         onAddCategory = viewModel::addMacroCategory,
                         onRenameCategory = viewModel::renameMacroCategory,
-                        onDeleteCategory = viewModel::deleteMacroCategory
+                        onDeleteCategory = viewModel::deleteMacroCategory,
+                        justCharacterEventEnabled = apiConfig.justCharacterEventEnabled
+                    )
+                }
+
+                composable(
+                    route = Routes.MINIGAMES,
+                    enterTransition = {
+                        slideIntoContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Left,
+                            tween(240)
+                        )
+                    },
+                    popExitTransition = {
+                        slideOutOfContainer(
+                            AnimatedContentTransitionScope.SlideDirection.Right,
+                            tween(240)
+                        )
+                    }
+                ) {
+                    MinigamesScreen(
+                        aiProfiles = aiProfiles,
+                        justCharacterEventEnabled = apiConfig.justCharacterEventEnabled,
+                        showBackButton = true,
+                        onBackClick = { navController.popBackStack() },
+                        onRecordMinigamePlayed = viewModel::recordMinigamePlayed
                     )
                 }
             }
@@ -1227,6 +1295,7 @@ private fun NexoApp(
                     viewModel.dismissApiKeySheet()
                     if (isExpandedLayout) {
                         isDiariesOpenInExpanded = false
+                        isMinigamesOpenInExpanded = false
                         isMacrosOpenInExpanded = true
                     } else {
                         navController.navigate(Routes.MACROS) {
@@ -1244,8 +1313,12 @@ private fun NexoApp(
                 mostUsedAiInfo = mostUsedAiInfo,
                 onRefreshMostUsedAi = viewModel::refreshMostUsedAiInfo,
                 onTriggerJustAiEasterEgg = viewModel::triggerJustAiEasterEggManually,
+                onTriggerFullJustAiTakeover = { viewModel.triggerFullJustAiTakeoverForDev() },
+                onResetJustCharacterTakeover = viewModel::resetJustCharacterTakeoverForDev,
+                onTriggerJustCharacterTwoEasterEgg = viewModel::triggerJustCharacterTwoEasterEggManually,
                 onTriggerStayInCharacterEasterEgg = viewModel::triggerStayInCharacterEasterEggManually,
                 onForceJustAiOnLaunchChange = viewModel::setForceJustAiOnLaunch,
+                onJustCharacterEventEnabledChange = viewModel::setJustCharacterEventEnabled,
                 onDisableDeveloperMode = { viewModel.setDeveloperMode(false) }
             )
         }
@@ -1331,6 +1404,7 @@ private fun NexoApp(
             AiDeveloperConsoleSheet(
                 profiles = liveProfiles,
                 initialPersonaId = initialPersonaId,
+                justCharacterEventEnabled = apiConfig.justCharacterEventEnabled,
                 onSave = { personaId, affection, disgust, progress, stage, perception, isNsfwAllowed, tagline, personality, behaviors ->
                     viewModel.updateAiDeveloperConsole(
                         personaId = personaId,
@@ -1451,6 +1525,7 @@ private fun NexoApp(
                 },
                 onStartNovel = { profile, startFresh ->
                     isDiariesOpenInExpanded = false
+                    isMinigamesOpenInExpanded = false
                     viewModel.startVisualNovel(profile, startFresh) { newConvId ->
                         if (!isExpandedLayout) {
                             navController.navigate(Routes.chat(newConvId))
@@ -1490,12 +1565,14 @@ private fun NexoApp(
                                 aiParticipants = selectedAis,
                                 onRoomCreated = { newConvId ->
                                     isDiariesOpenInExpanded = false
+                                    isMinigamesOpenInExpanded = false
                                     if (!isExpandedLayout) {
                                         navController.navigate(Routes.chat(newConvId))
                                     }
                                 },
                                 onSharedCreated = { newChatId ->
                                     isDiariesOpenInExpanded = false
+                                    isMinigamesOpenInExpanded = false
                                     if (!isExpandedLayout) {
                                         navController.navigate(Routes.sharedChat(newChatId))
                                     }
@@ -1521,6 +1598,7 @@ private fun NexoApp(
                 onSendTurn = viewModel::sendCallTurn,
                 onReportFeedback = viewModel::reportCallFeedback,
                 onClearFeedback = viewModel::clearCallFeedback,
+                justCharacterEventEnabled = apiConfig.justCharacterEventEnabled,
                 onEndCall = {
                     val finishedConvId = callState.conversationId
                     val wasIntegrated = callState.mode == com.example.ui.viewmodel.CallIntegrationMode.INTEGRATED
@@ -1755,7 +1833,27 @@ private fun NexoApp(
         ) {
             JustAiEasterEggDialog(
                 aiName = activeEasterEgg.aiName,
+                avatarType = activeEasterEgg.avatarType,
+                avatarPath = activeEasterEgg.avatarPath,
+                userName = apiConfig.userName,
+                otherAiNames = activeEasterEgg.otherAiNames,
                 onDismiss = viewModel::dismissJustAiEasterEgg
+            )
+        }
+
+        val activeEasterEgg2 = justCharacterTwoEasterEgg
+        if (
+            activeEasterEgg2 != null &&
+            !isForceUpdateRequired &&
+            (activeEasterEgg2.isManual || (isConfigLoaded && apiConfig.betaWelcomeShown && apiConfig.appTutorialShown))
+        ) {
+            JustCharacter2EasterEggDialog(
+                aiName = activeEasterEgg2.aiName,
+                avatarType = activeEasterEgg2.avatarType,
+                avatarPath = activeEasterEgg2.avatarPath,
+                userName = apiConfig.userName,
+                otherAiNames = activeEasterEgg2.otherAiNames,
+                onDismiss = viewModel::dismissJustCharacterTwoEasterEgg
             )
         }
 
@@ -1806,6 +1904,7 @@ private fun HomeScaffold(
     onStartNewChat: (AiProfileEntity) -> Unit,
     onCreateGroupClick: () -> Unit,
     onOpenNovelsClick: () -> Unit,
+    onOpenMinigamesClick: () -> Unit = {},
     onOpenUserProfile: () -> Unit,
     isDiariesSelected: Boolean = false,
     diariesSubtitle: String = "",
@@ -2012,6 +2111,7 @@ private fun HomeScaffold(
                         onNewChatClick = onStartNewChat,
                         onCreateGroupClick = onCreateGroupClick,
                         onOpenNovelsClick = onOpenNovelsClick,
+                        onOpenMinigamesClick = onOpenMinigamesClick,
                         onCustomizeProfileClick = { profile -> viewModel.openAiEditor(profile) },
                         onDeleteConversation = viewModel::deleteConversation,
                         onDeleteSharedChat = viewModel::deleteSharedChat,
@@ -2105,6 +2205,7 @@ private fun HomeScaffold(
                         allMacros = allMacros,
                         macroCategories = macroCategories,
                         draftKeys = aiEditorDrafts.keys,
+                        justCharacterEventEnabled = apiConfig.justCharacterEventEnabled,
                         onCreateNewAi = { viewModel.openAiEditor(null) },
                         onCreateGroup = onCreateGroupClick,
                         onEditProfile = { profile -> viewModel.openAiEditor(profile) },

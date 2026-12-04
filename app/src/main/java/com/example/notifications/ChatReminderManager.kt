@@ -16,6 +16,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.local.AiProfileEntity
 import com.example.data.local.NexoDatabase
+import com.example.data.local.RelationshipStatsLogic
 import com.example.data.preferences.ApiConfig
 import com.example.data.preferences.ApiConfigStore
 import com.example.data.repository.DefaultAiProfiles
@@ -147,13 +148,20 @@ object ChatReminderManager {
         }.getOrDefault(ApiConfig())
 
         val targetProfile = resolveTargetProfile(appContext)
+        val isObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+            profile = targetProfile,
+            justCharacterEventEnabled = config.justCharacterEventEnabled
+        )
         val userName = config.userName.trim()
         val greetingTarget = if (userName.isNotBlank()) "$userName, " else ""
+        val displayName = targetProfile.displayName()
         val bodyText = buildReminderCopy(
             context = localized,
-            aiName = targetProfile.name,
+            aiName = displayName,
             greetingPrefix = greetingTarget,
-            isTest = isTest
+            rawUserName = userName,
+            isTest = isTest,
+            isObsessive = isObsessive
         )
 
         val tapIntent = Intent(appContext, MainActivity::class.java).apply {
@@ -169,13 +177,23 @@ object ChatReminderManager {
         val largeIcon = loadCircularAvatarBitmap(targetProfile.avatarPath)
         val builder = NotificationCompat.Builder(appContext, CHANNEL_CHAT_REMINDERS)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(targetProfile.name)
+            .setContentTitle(if (isObsessive) "$displayName ♥" else displayName)
             .setContentText(bodyText)
-            .setSubText(localized.getString(R.string.app_name))
+            .setSubText(
+                if (isObsessive) {
+                    localized.getString(R.string.macro_obsessive_subtext, localized.getString(R.string.app_name))
+                } else {
+                    localized.getString(R.string.app_name)
+                }
+            )
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setAutoCancel(true)
             .setContentIntent(tapPendingIntent)
+
+        if (isObsessive) {
+            builder.setColor(0xFFBE123C.toInt())
+        }
 
         if (largeIcon != null) {
             builder.setLargeIcon(largeIcon)
@@ -208,8 +226,24 @@ object ChatReminderManager {
         context: Context,
         aiName: String,
         greetingPrefix: String,
-        isTest: Boolean
+        rawUserName: String,
+        isTest: Boolean,
+        isObsessive: Boolean
     ): String {
+        if (isObsessive) {
+            val addressed = rawUserName.ifBlank { "mi amor" }
+            if (isTest) {
+                return context.getString(R.string.reminder_obsessive_test, greetingPrefix, aiName)
+                    .replace("¡ , ", "")
+            }
+            val obsessiveTemplates = listOf(
+                context.getString(R.string.reminder_obsessive_1, greetingPrefix, aiName),
+                context.getString(R.string.reminder_obsessive_2, aiName),
+                context.getString(R.string.reminder_obsessive_3, addressed, aiName)
+            )
+            val index = ((System.currentTimeMillis() / 1_000L) % obsessiveTemplates.size).toInt()
+            return obsessiveTemplates[index].trim()
+        }
         if (isTest) {
             return context.getString(R.string.reminder_copy_test, greetingPrefix, aiName)
                 .replace("¡Hola , ", "¡Hola! ")

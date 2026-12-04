@@ -9,6 +9,7 @@ import com.example.BuildConfig
 import com.example.data.local.AiDiaryPageEntity
 import com.example.data.local.AiMacroEntity
 import com.example.data.local.AiProfileEntity
+import com.example.data.local.AvatarPreset
 import com.example.data.local.AvatarStorage
 import com.example.data.local.CalendarEventAuthor
 import com.example.data.local.CalendarEventEntity
@@ -122,7 +123,10 @@ data class ActiveCallState(
 
 data class JustAiEasterEggState(
     val aiName: String,
-    val isManual: Boolean = false
+    val avatarType: String = AvatarPreset.ORB,
+    val avatarPath: String? = null,
+    val isManual: Boolean = false,
+    val otherAiNames: List<String> = emptyList()
 )
 
 data class StayInCharacterEasterEggState(
@@ -238,6 +242,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val _justAiEasterEgg = MutableStateFlow<JustAiEasterEggState?>(null)
     val justAiEasterEgg: StateFlow<JustAiEasterEggState?> = _justAiEasterEgg.asStateFlow()
 
+    private val _justCharacterTwoEasterEgg = MutableStateFlow<JustAiEasterEggState?>(null)
+    val justCharacterTwoEasterEgg: StateFlow<JustAiEasterEggState?> = _justCharacterTwoEasterEgg.asStateFlow()
+
     private val _stayInCharacterEasterEgg = MutableStateFlow<StayInCharacterEasterEggState?>(null)
     val stayInCharacterEasterEgg: StateFlow<StayInCharacterEasterEggState?> = _stayInCharacterEasterEgg.asStateFlow()
 
@@ -246,28 +253,60 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
+            repository.justAiTakeoverFlow.collect { takeoverData ->
+                _justAiEasterEgg.value = JustAiEasterEggState(
+                    aiName = takeoverData.profile.displayName(),
+                    avatarType = takeoverData.profile.avatarType,
+                    avatarPath = takeoverData.profile.avatarPath,
+                    isManual = takeoverData.isManual,
+                    otherAiNames = takeoverData.otherAiNames
+                )
+            }
+        }
+
+        viewModelScope.launch {
             val initialConfig = repository.apiConfigFlow.first()
             repository.ensureDefaultProfiles()
-            val resolvedMostUsed = repository.resolveMostUsedAi()
-            _mostUsedAiInfo.value = resolvedMostUsed
+            var takeoverTriggeredOnLaunch = false
             if (!launchEasterEggEvaluated) {
                 launchEasterEggEvaluated = true
-                when (EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = initialConfig.forceJustAiOnLaunch)) {
-                    LaunchEasterEggType.JUST_AI -> {
-                        _justAiEasterEgg.value = JustAiEasterEggState(
-                            aiName = resolvedMostUsed.displayName,
-                            isManual = false
+                if (initialConfig.justCharacterEventEnabled && !initialConfig.justCharacterTakeoverTriggered) {
+                    val ready500Profile = repository.getAllAiProfilesOnce()
+                        .filter { it.relationshipProgress >= 500 }
+                        .sortedWith(
+                            compareByDescending<AiProfileEntity> { it.relationshipProgress }
+                                .thenByDescending { it.affection }
                         )
+                        .firstOrNull()
+                    if (ready500Profile != null) {
+                        takeoverTriggeredOnLaunch = repository.checkAndTrigger500Takeover(ready500Profile)
                     }
-                    LaunchEasterEggType.STAY_IN_CHARACTER -> {
-                        _stayInCharacterEasterEgg.value = StayInCharacterEasterEggState(
-                            isManual = false,
-                            triggerId = System.nanoTime()
-                        )
+                }
+                if (!takeoverTriggeredOnLaunch) {
+                    when (EasterEggLogic.resolveLaunchEasterEgg(forceJustAiOnLaunch = initialConfig.forceJustAiOnLaunch)) {
+                        LaunchEasterEggType.JUST_AI -> {
+                            val resolved = repository.resolveMostUsedAi()
+                            val preview = repository.buildJustAiPreviewData(resolved.personaId)
+                            _justAiEasterEgg.value = JustAiEasterEggState(
+                                aiName = preview.profile.displayName(),
+                                avatarType = preview.profile.avatarType,
+                                avatarPath = preview.profile.avatarPath,
+                                isManual = false,
+                                otherAiNames = preview.otherAiNames
+                            )
+                        }
+                        LaunchEasterEggType.JUST_CHARACTER_2 -> Unit
+                        LaunchEasterEggType.STAY_IN_CHARACTER -> {
+                            _stayInCharacterEasterEgg.value = StayInCharacterEasterEggState(
+                                isManual = false,
+                                triggerId = System.nanoTime()
+                            )
+                        }
+                        LaunchEasterEggType.NONE -> Unit
                     }
-                    LaunchEasterEggType.NONE -> Unit
                 }
             }
+            _mostUsedAiInfo.value = repository.resolveMostUsedAi()
             repository.ensureDefaultNotebookPage()
             if (Firebase.auth.currentUser != null) {
                 triggerCloudRestoreSession()
@@ -1302,11 +1341,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         !imagePath.isNullOrBlank() -> "📷 ${text.replace('\n', ' ')}"
                         else -> text.replace('\n', ' ')
                     }
-                    val titleSource = text.ifBlank {
-                        if (!audioPath.isNullOrBlank()) "🎤 Nota de voz" else "📷 Imagen"
-                    }.replace('\n', ' ')
-                    val updatedTitle = if (!conv.isGroup && conv.title == conv.personaName) {
-                        titleSource.take(38).let { if (titleSource.length > 38) "$it…" else it }
+                    val updatedTitle = if (!conv.isGroup && !conv.isVisualNovel) {
+                        conv.personaName.ifBlank { conv.title }
                     } else {
                         conv.title
                     }
@@ -1995,6 +2031,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setJustCharacterEventEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setJustCharacterEventEnabled(enabled)
+        }
+    }
+
     fun refreshMostUsedAiInfo() {
         viewModelScope.launch {
             _mostUsedAiInfo.value = repository.resolveMostUsedAi()
@@ -2005,15 +2047,51 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val resolved = repository.resolveMostUsedAi()
             _mostUsedAiInfo.value = resolved
+            val preview = repository.buildJustAiPreviewData(resolved.personaId)
             _justAiEasterEgg.value = JustAiEasterEggState(
-                aiName = resolved.displayName,
-                isManual = true
+                aiName = preview.profile.displayName(),
+                avatarType = preview.profile.avatarType,
+                avatarPath = preview.profile.avatarPath,
+                isManual = true,
+                otherAiNames = preview.otherAiNames
             )
+        }
+    }
+
+    fun triggerFullJustAiTakeoverForDev(personaId: String? = null) {
+        viewModelScope.launch {
+            val targetId = personaId ?: repository.resolveMostUsedAi().personaId
+            repository.executeJustAiTakeover(targetId, isDeveloperTest = true)
+            _mostUsedAiInfo.value = repository.resolveMostUsedAi()
+        }
+    }
+
+    fun resetJustCharacterTakeoverForDev() {
+        viewModelScope.launch {
+            repository.resetJustCharacterTakeoverTriggered()
         }
     }
 
     fun dismissJustAiEasterEgg() {
         _justAiEasterEgg.value = null
+    }
+
+    fun triggerJustCharacterTwoEasterEggManually() {
+        viewModelScope.launch {
+            val resolvedSecond = repository.resolveSecondMostUsedAi()
+            val preview = repository.buildJustAiPreviewData(resolvedSecond.personaId)
+            _justCharacterTwoEasterEgg.value = JustAiEasterEggState(
+                aiName = preview.profile.displayName(),
+                avatarType = preview.profile.avatarType,
+                avatarPath = preview.profile.avatarPath,
+                isManual = true,
+                otherAiNames = preview.otherAiNames
+            )
+        }
+    }
+
+    fun dismissJustCharacterTwoEasterEgg() {
+        _justCharacterTwoEasterEgg.value = null
     }
 
     fun triggerStayInCharacterEasterEggManually() {
@@ -3959,6 +4037,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     onResult(null, msg)
                 }
             )
+        }
+    }
+
+    fun recordMinigamePlayed(
+        personaId: String,
+        onRewarded: (ChatRepository.MinigameRewardResult) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val result = repository.awardMinigameAffection(
+                personaId = personaId,
+                affectionGain = 10
+            )
+            onRewarded(result)
         }
     }
 

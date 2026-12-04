@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Highlight
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
@@ -111,6 +112,7 @@ import com.example.data.local.CanvasStroke
 import com.example.data.local.NotebookCoverStyle
 import com.example.data.local.NotebookJsonCodec
 import com.example.data.local.NotebookPaperStyle
+import com.example.data.local.RelationshipStatsLogic
 import com.example.data.local.UserNotebookPageEntity
 import com.example.ui.components.PersonaAvatar
 import com.example.ui.theme.NexoThemeTokens
@@ -172,6 +174,7 @@ fun DiariesScreen(
     onRewriteOriginAiDiary: (String) -> Unit,
     onClearDiaryFeedback: () -> Unit,
     onGoToChatsToStart: () -> Unit,
+    justCharacterEventEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val extended = NexoThemeTokens.colors
@@ -334,6 +337,7 @@ fun DiariesScreen(
                 allAiDiaryPages = allAiDiaryPages,
                 isUpdatingAiDiary = isUpdatingAiDiary,
                 diaryFeedback = diaryFeedback,
+                justCharacterEventEnabled = justCharacterEventEnabled,
                 onSelectPersona = { pid ->
                     selectedAiPersonaId = pid
                     onSelectAiPersona(pid)
@@ -1475,6 +1479,7 @@ private fun AiDiariesReaderTab(
     allAiDiaryPages: List<AiDiaryPageEntity>,
     isUpdatingAiDiary: Boolean,
     diaryFeedback: String?,
+    justCharacterEventEnabled: Boolean = true,
     onSelectPersona: (String) -> Unit,
     onRefreshToday: (String) -> Unit,
     onRewriteOrigin: (String) -> Unit,
@@ -1539,6 +1544,10 @@ private fun AiDiariesReaderTab(
 
     val selectedProfile = conversedProfiles.firstOrNull { it.id == selectedPersonaId }
         ?: conversedProfiles.first()
+    val isSelectedObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+        profile = selectedProfile,
+        justCharacterEventEnabled = justCharacterEventEnabled
+    )
     val pagesForPersona = remember(allAiDiaryPages, selectedProfile.id) {
         allAiDiaryPages.filter { it.personaId == selectedProfile.id }
     }
@@ -1563,20 +1572,25 @@ private fun AiDiariesReaderTab(
         ) {
             items(conversedProfiles, key = { it.id }) { profile ->
                 val isSelected = profile.id == selectedProfile.id
+                val isItemObsessive = RelationshipStatsLogic.isObsessiveLoveActive(
+                    profile = profile,
+                    justCharacterEventEnabled = justCharacterEventEnabled
+                )
                 val pageCount = allAiDiaryPages.count { it.personaId == profile.id }
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-                    } else {
-                        extended.searchPillBg
+                    color = when {
+                        isSelected && isItemObsessive -> extended.obsessiveContainer
+                        isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                        isItemObsessive -> extended.obsessiveContainer.copy(alpha = 0.45f)
+                        else -> extended.searchPillBg
                     },
                     border = BorderStroke(
-                        width = if (isSelected) 1.5.dp else 1.dp,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            extended.subtleBorder.copy(alpha = 0.6f)
+                        width = if (isSelected || isItemObsessive) 1.5.dp else 1.dp,
+                        color = when {
+                            isItemObsessive -> extended.obsessiveAccent
+                            isSelected -> MaterialTheme.colorScheme.primary
+                            else -> extended.subtleBorder.copy(alpha = 0.6f)
                         }
                     ),
                     modifier = Modifier
@@ -1592,7 +1606,8 @@ private fun AiDiariesReaderTab(
                         PersonaAvatar(
                             profile = profile,
                             size = 34.dp,
-                            showOnlineDot = false
+                            showOnlineDot = false,
+                            isObsessive = isItemObsessive
                         )
                         Column {
                             Text(
@@ -1605,9 +1620,49 @@ private fun AiDiariesReaderTab(
                             Text(
                                 text = stringResource(R.string.ai_diary_pages_count, maxOf(1, pageCount)),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (isItemObsessive) extended.obsessiveAccent else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        if (isSelectedObsessive) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = extended.obsessiveContainer,
+                border = BorderStroke(1.2.dp, extended.obsessiveAccent.copy(alpha = 0.65f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("ai_diary_obsessive_banner")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Favorite,
+                        contentDescription = null,
+                        tint = extended.obsessiveAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = stringResource(
+                                R.string.ai_diary_obsessive_banner_title,
+                                selectedProfile.displayName()
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = extended.obsessiveOnContainer
+                        )
+                        Text(
+                            text = stringResource(R.string.ai_diary_obsessive_banner_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = extended.obsessiveOnContainer
+                        )
                     }
                 }
             }
@@ -1775,8 +1830,12 @@ private fun AiDiariesReaderTab(
                 shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
                 border = BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                    width = if (isSelectedObsessive) 1.4.dp else 1.dp,
+                    color = if (isSelectedObsessive) {
+                        extended.obsessiveAccent.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                    }
                 ),
                 tonalElevation = 2.dp,
                 modifier = Modifier
@@ -1797,11 +1856,12 @@ private fun AiDiariesReaderTab(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Surface(
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer
+                                color = if (isSelectedObsessive) extended.obsessiveContainer else MaterialTheme.colorScheme.primaryContainer
                             ) {
                                 Text(
                                     text = if (currentPage.isOriginPage) {
@@ -1811,7 +1871,7 @@ private fun AiDiariesReaderTab(
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = if (isSelectedObsessive) extended.obsessiveOnContainer else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
@@ -1823,17 +1883,38 @@ private fun AiDiariesReaderTab(
                             )
                         }
 
-                        if (currentPage.moodTag.isNotBlank()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface
-                            ) {
-                                Text(
-                                    text = currentPage.moodTag,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (isSelectedObsessive) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = extended.obsessiveContainer,
+                                    border = BorderStroke(0.8.dp, extended.obsessiveAccent.copy(alpha = 0.6f)),
+                                    modifier = Modifier.testTag("ai_diary_obsessive_pill")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.ai_diary_obsessive_pill),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = extended.obsessiveOnContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            if (currentPage.moodTag.isNotBlank()) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surface
+                                ) {
+                                    Text(
+                                        text = currentPage.moodTag,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1925,6 +2006,16 @@ private fun AiDiariesReaderTab(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (isSelectedObsessive) {
+                        Text(
+                            text = stringResource(R.string.ai_diary_obsessive_whisper),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontStyle = FontStyle.Italic
+                            ),
+                            color = extended.obsessiveAccent,
+                            modifier = Modifier.testTag("ai_diary_obsessive_whisper")
+                        )
+                    }
                 }
             }
         }
